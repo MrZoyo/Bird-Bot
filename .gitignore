@@ -57,6 +57,7 @@ old_test/
 # Public legacy templates moved to branch legacy-old-files-archive.
 bot/config/*.yaml
 .local_secrets/
+/ops/production.local.md
 *.pem
 *.key
 *.env

@@ -1,10 +1,72 @@
 import asyncio
 
+from bot.utils.db_connect import connect_database
 from bot.utils.invite_guard_db import InviteGuardDatabaseManager, InviteLinkRecord
 
 
 NOW = "2026-07-04T12:00:00+00:00"
 LATER = "2026-07-04T12:05:00+00:00"
+
+
+def test_leaderboard_ties_use_latest_credit_not_first_invite_or_member_updates(tmp_path):
+    async def scenario():
+        db = InviteGuardDatabaseManager(str(tmp_path / 'invite.db'))
+        await db.initialize_database()
+        await db.attribute_member(1, 200, 100, 'a', NOW)
+        await db.pool_attribute_members(1, [201, 202], [(101, 'b', 2)], LATER)
+        # Larger ID reached two first; the smaller ID started earlier but
+        # only caught up later. Different UTC offsets must compare by instant.
+        latest = '2026-07-04T15:10:00+03:00'
+        await db.attribute_member(1, 203, 100, 'a', latest)
+        await db.record_member_leave(1, 101, '2026-07-05T12:00:00+00:00')
+        await db.record_member_join(1, 101, '2026-07-06T12:00:00+00:00')
+        assert not await db.attribute_member(1, 201, 101, 'b', latest)
+        assert not await db.pool_attribute_members(1, [202], [(101, 'b', 1)], latest)
+        await db.initialize_database()
+        rows = await db.get_leaderboard(1, None)
+        assert [(row['user_id'], row['total_count']) for row in rows] == [(101, 2), (100, 2)]
+        assert await db.get_leaderboard(1, 1) == rows[:1]
+        # Equal timestamps have a deterministic ID fallback; totals still win.
+        await db.pool_attribute_members(1, [204, 205], [(99, 'c', 2)], LATER)
+        assert [row['user_id'] for row in await db.get_leaderboard(1, None)] == [99, 101, 100]
+        await db.attribute_member(1, 206, 100, 'a', latest)
+        assert (await db.get_leaderboard(1, 1))[0]['user_id'] == 100
+
+    asyncio.run(scenario())
+
+
+def test_leaderboard_migration_recovers_history_without_using_unrelated_updates(tmp_path):
+    async def scenario():
+        from datetime import datetime
+        from bot.utils.invite_monthly_db import InviteMonthlyDatabaseManager
+
+        path = str(tmp_path / 'invite.db')
+        db = InviteGuardDatabaseManager(path)
+        await db.initialize_database()
+        await db.attribute_member(1, 200, 101, 'a', NOW)
+        await db.attribute_member(1, 201, 100, 'b', LATER)
+        # Pre-tracking pooled credits cannot be mapped back to an inviter.
+        await db.pool_attribute_members(1, [202], [(99, 'c', 1)], NOW)
+        monthly = InviteMonthlyDatabaseManager(path)
+        await monthly.ensure_tracking(1, datetime.fromisoformat(NOW), 'UTC')
+        await db.pool_attribute_members(1, [203], [(102, 'd', 1)], NOW)
+        await db.record_member_leave(1, 101, '2026-07-05T12:00:00+00:00')
+        # Emulate a v2 deployment with attribution and monthly history.
+        async with connect_database(path) as connection:
+            await connection.execute('ALTER TABLE invite_users DROP COLUMN last_invite_at')
+            await connection.execute("UPDATE schema_version SET version=2 WHERE namespace='invite_guard'")
+            await connection.commit()
+        await db.initialize_database()
+        rows = await db.get_leaderboard(1, None)
+        assert [row['user_id'] for row in rows] == [101, 102, 100, 99]
+        await db.initialize_database()
+        assert await db.get_leaderboard(1, None) == rows
+        async with connect_database(path) as connection:
+            cursor = await connection.execute('SELECT last_invite_at FROM invite_users WHERE user_id=99')
+            assert await cursor.fetchone() == (None,)
+            await cursor.close()
+
+    asyncio.run(scenario())
 
 
 def test_invite_links_sync_and_mark_inactive(tmp_path):

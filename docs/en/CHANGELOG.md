@@ -7,6 +7,14 @@
 
 This file preserves the release notes that previously lived at the bottom of `README.md`. Entries describe the code at the time of each release; current runtime behavior is documented in [FEATURES.md](FEATURES.md).
 
+## 2.0.12 — 2026-11-14
+
+- Break lifetime and monthly invite ties by the earliest time reaching the current total, for both individual and pooled credits.
+- Track lifetime credit time independently of member joins and leaves. An additive startup migration recovers available history; unknown historical times sort after known times at the same total.
+- Preserve frozen monthly winners and rewards. Historical opening balances retain their original import timestamp.
+- Add regression coverage for ordering, historical migration, and monthly reward freezing. Back up the encrypted database and rehearse the migration before deployment; dependencies, config, and locales are unchanged.
+- Document upstream and production entry points, with [online preparation and a brief process switch](../DEPLOYMENT.md) as the default release procedure.
+
 ## 2.0.11 — 2026-10-12
 
 - Restore only tickets marked open in the database at startup. Exclude closed history before counting or batching recovery, so closed tickets no longer cause button requests or batch delays.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import aiosqlite
@@ -74,6 +75,11 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
                         description='add monthly invite credit ledger and settlement records',
                         migrate=create_monthly_tables,
                     ),
+                    SchemaMigration(
+                        version=3,
+                        description='track when lifetime invite totals were reached',
+                        migrate=self._migrate_last_invite_at,
+                    ),
                 ],
             )
             await db.execute('''
@@ -112,6 +118,39 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
 
     async def _migrate_add_pooled_count(self, db: aiosqlite.Connection) -> None:
         await add_column_if_missing(db, 'invite_users', 'pooled_count', 'INTEGER DEFAULT 0')
+
+    async def _migrate_last_invite_at(self, db: aiosqlite.Connection) -> None:
+        await add_column_if_missing(db, 'invite_users', 'last_invite_at', 'REAL')
+        # A post-activation credit captures the latest total. Before tracking,
+        # only individual attribution timestamps can be recovered reliably;
+        # pooled members have no per-inviter mapping. Do not use updated_at,
+        # which also changes on unrelated joins/leaves.
+        cursor = await db.execute('''
+            SELECT guild_id, inviter_id, MAX(credited_at)
+            FROM invite_monthly_credits WHERE source != 'opening_balance'
+            GROUP BY guild_id, inviter_id
+        ''')
+        latest = {(guild_id, user_id): instant for guild_id, user_id, instant in await cursor.fetchall()}
+        await cursor.close()
+        cursor = await db.execute('''
+            SELECT u.guild_id, u.user_id, a.attributed_at
+            FROM invite_users u JOIN invite_users a
+              ON a.guild_id=u.guild_id AND a.invited_by_user_id=u.user_id
+            WHERE u.pooled_count=0 AND a.attribution_status='attributed'
+              AND a.attributed_at IS NOT NULL
+        ''')
+        for guild_id, user_id, attributed_at in await cursor.fetchall():
+            instant = datetime.fromisoformat(attributed_at)
+            if instant.tzinfo is None:
+                continue
+            key = (guild_id, user_id)
+            latest[key] = max(latest.get(key, instant.timestamp()), instant.timestamp())
+        await cursor.close()
+        await db.executemany('''
+            UPDATE invite_users SET last_invite_at=?
+            WHERE guild_id=? AND user_id=? AND last_invite_at IS NULL
+              AND invited_count + pooled_count > 0
+        ''', [(instant, guild_id, user_id) for (guild_id, user_id), instant in latest.items()])
 
     async def sync_invite_links(
         self,
@@ -337,6 +376,7 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
         code: str,
         now: str,
     ) -> bool:
+        credited_at = datetime.fromisoformat(now).timestamp()
         async with connect_database(self.db_path) as db:
             await db.execute('BEGIN IMMEDIATE')
             await self._ensure_user_row(db, guild_id, user_id, now)
@@ -368,10 +408,11 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
                 '''
                 UPDATE invite_users
                 SET invited_count = invited_count + 1,
+                    last_invite_at = MAX(COALESCE(last_invite_at, ?), ?),
                     updated_at = ?
                 WHERE guild_id = ? AND user_id = ?
                 ''',
-                (now, guild_id, inviter_id),
+                (credited_at, credited_at, now, guild_id, inviter_id),
             )
             await record_monthly_credit(db, guild_id, inviter_id, 1, now, 'attributed')
             await db.commit()
@@ -396,6 +437,7 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
         Returns False (and rolls back) if any member in the batch is already
         attribution_locked or has allow_reattribution disabled at read-back time.
         """
+        credited_at = datetime.fromisoformat(now).timestamp()
         async with connect_database(self.db_path) as db:
             await db.execute('BEGIN IMMEDIATE')
 
@@ -431,10 +473,11 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
                     '''
                     UPDATE invite_users
                     SET pooled_count = pooled_count + ?,
+                        last_invite_at = MAX(COALESCE(last_invite_at, ?), ?),
                         updated_at = ?
                     WHERE guild_id = ? AND user_id = ?
                     ''',
-                    (delta, now, guild_id, inviter_id),
+                    (delta, credited_at, credited_at, now, guild_id, inviter_id),
                 )
                 await record_monthly_credit(db, guild_id, inviter_id, delta, now, 'pooled')
 
@@ -491,7 +534,7 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
             return await self._fetch_link_row(db, guild_id, code)
 
     async def get_leaderboard(self, guild_id: int, limit: int | None) -> list[dict[str, Any]]:
-        """Read one ordered snapshot; ``None`` includes all ranked inviters."""
+        """Rank by total, then earliest time reaching it; unknown times sort last."""
         async with connect_database(self.db_path) as db:
             cursor = await db.execute(
                 '''
@@ -511,7 +554,8 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
                   ON active_links.guild_id = u.guild_id
                  AND active_links.inviter_id = u.user_id
                 WHERE u.guild_id = ? AND (u.invited_count + u.pooled_count) > 0
-                ORDER BY total_count DESC, u.user_id ASC
+                ORDER BY total_count DESC, u.last_invite_at IS NULL ASC,
+                         u.last_invite_at ASC, u.user_id ASC
                 LIMIT ?
                 ''',
                 (guild_id, guild_id, -1 if limit is None else limit),

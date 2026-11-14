@@ -77,6 +77,9 @@ Never commit real YAML configs, real JSON configs, `tools/migration_db_seed.json
 
 ## Deployment And Production Drift
 
+- Public upstream: https://github.com/MrZoyo/Bird-Bot, branch `main`. Production has separate EU and NA deployments. Read `docs/DEPLOYMENT.md` and the gitignored `ops/production.local.md` inventory before deployment; verify live identities each time.
+- The user authorizes the normal release workflow after tests pass: increment the patch version (for example `2.0.11` → `2.0.12`), update release notes, push the release, then update EU and NA sequentially. Use the minimum-downtime procedure in `docs/DEPLOYMENT.md` by default; do not ask for the same routine release approval again.
+- Prepare candidate code, dependencies, private backups, and migration rehearsals while the existing bot runs. Stop only for the final backup/code switch/startup. Confirm readiness and preserved customizations on the first host before switching the second. Never run two bot instances against the same production database/token.
 - This repository is the generic upstream codebase. Production deployments run a clone of it and intentionally customize user-facing content in place, so a production checkout is not expected to be clean against HEAD.
 - Config YAML already follows the template model: only `*.yaml.example` is committed; each deployment writes its own gitignored real `*.yaml`.
 - Tracked locale YAML under `bot/locales/` and tracked images under `resources/images/` are default/sample content. Production servers may edit them locally; that drift is expected and correct.

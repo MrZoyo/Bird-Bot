@@ -87,7 +87,8 @@ class InviteMonthlyDatabaseManager(BaseDatabaseManager):
             cursor = await db.execute(
                 '''SELECT inviter_id, SUM(amount) AS total_count FROM invite_monthly_credits
                    WHERE guild_id=? AND credited_at>=? AND credited_at<?
-                   GROUP BY inviter_id ORDER BY total_count DESC, inviter_id ASC''',
+                   GROUP BY inviter_id
+                   ORDER BY total_count DESC, MAX(credited_at) ASC, inviter_id ASC''',
                 (guild_id, start.timestamp(), end.timestamp()),
             )
             rows = await cursor.fetchall()

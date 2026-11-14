@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/zh-CN/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.0.11-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="当前版本：Bird Bot v2.0.11">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.0.12-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="当前版本：Bird Bot v2.0.12">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -227,6 +227,8 @@ uv sync --frozen --python 3.12.3
 4. 重启 Bot，检查启动日志中是否有跳过的 cog 或迁移错误。
 
 需要时，数据库 schema 迁移会在启动阶段执行。生产 checkout 包含服务器专用 locale 或图片修改时，切勿使用 `git reset --hard` 或其他强制覆盖式更新。
+
+2.0.12 修正邀请总榜和月榜同分排序：更早达到当前邀请数的人优先。升级前备份加密数据库，启动时自动应用 InviteGuard v3 新增列迁移；已结算月榜不重算。生产发布默认遵循[最小停机部署流程](docs/DEPLOYMENT.md)。
 
 2.0.11 启动时只恢复未关闭工单的控件，已关闭历史不再进入恢复队列或增加分批等待。重复或并发触发 ready 事件时保留已成功的恢复结果，失败操作仍可重试。`/tickets_refresh_buttons` 继续支持修复未关闭和已关闭工单的控件。从 2.0.10 升级无需数据库迁移、依赖、配置或 locale 变更，详见[工单说明](docs/zh-CN/FEATURES.md#ticketscog)。
 

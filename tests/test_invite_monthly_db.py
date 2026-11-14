@@ -15,6 +15,31 @@ SEPTEMBER = datetime(2026, 9, 12, 12, tzinfo=UTC)
 BERLIN = 'Europe/Berlin'
 
 
+def test_monthly_ties_use_time_reaching_total_and_freeze_that_order(tmp_path):
+    async def scenario():
+        path = str(tmp_path / 'invite.db')
+        db = InviteGuardDatabaseManager(path)
+        monthly = InviteMonthlyDatabaseManager(path)
+        await db.initialize_database()
+        await monthly.ensure_tracking(123, SEPTEMBER, BERLIN)
+        await db.attribute_member(123, 200, 100, 'a', SEPTEMBER.isoformat())
+        await db.pool_attribute_members(123, [201, 202], [(101, 'b', 2)], '2026-09-13T12:00:00+00:00')
+        await db.attribute_member(123, 203, 100, 'a', '2026-09-14T11:00:00+02:00')
+        # Activity in another month or guild must not break this month's tie.
+        await db.attribute_member(123, 204, 101, 'b', '2026-10-01T12:00:00+00:00')
+        await db.attribute_member(999, 205, 101, 'b', '2026-09-15T12:00:00+00:00')
+        winners = await monthly.get_leaderboard(123, '2026-09', BERLIN)
+        assert winners == [dict(user_id=101, total_count=2), dict(user_id=100, total_count=2)]
+        october = datetime(2026, 10, 1, tzinfo=UTC)
+        assert await monthly.freeze_results(123, '2026-09', winners, october)
+        assert await monthly.get_champion(123, '2026-09') == winners[0]
+        rewards = await monthly.get_rewards(123)
+        assert [(row['user_id'], row['rank'], row['points']) for row in rewards] == [(101, 1, 200), (100, 2, 150)]
+        assert not await monthly.freeze_results(123, '2026-09', winners[::-1], october)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('key,start,end', [
     ('2026-01', '2025-12-31T23:00:00+00:00', '2026-01-31T23:00:00+00:00'),
     ('2026-03', '2026-02-28T23:00:00+00:00', '2026-03-31T22:00:00+00:00'),
