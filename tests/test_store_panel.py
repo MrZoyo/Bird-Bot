@@ -46,11 +46,15 @@ def test_combined_store_uses_two_persistent_rows_and_routes_all_six_buttons():
         assert [p['type'] for p in parts] == [9, 14, 10, 12, 1, 14, 10, 14, 10, 1]
         assert parts[0]['accessory']['media']['url'] == cog.bot.user.avatar.url
         header = parts[0]['components'][0]['content']
-        assert t('privateroom.store.welcome') in header
-        assert t('privateroom.store.checkin', reward=17) in header
-        assert t('privateroom.store.gradient') in parts[2]['content']
-        assert t('privateroom.store.terms', price=600, days=31) in parts[2]['content']
-        assert t('privateroom.store.sponsor', price=500) in parts[2]['content']
+        assert header.splitlines() == [
+            '## ' + t('privateroom.store.title'), t('privateroom.store.checkin', reward=17),
+        ]
+        assert parts[2]['content'].splitlines() == [
+            '### ' + t('privateroom.store.gradient'),
+            t('privateroom.store.terms', price=600, days=31),
+            t('privateroom.store.sponsor', discount=100),
+            t('privateroom.store.choices'),
+        ]
         assert parts[3]['items'][0]['media']['url'] == 'attachment://gradient-roles.png'
         colors = parts[4]['components']
         assert [b['label'] for b in colors] == [t(f'privateroom.gradient.{key}') for key in COLORS]
@@ -98,9 +102,19 @@ def test_gradient_store_without_banner_or_emojis_has_clickable_text_labels():
     view = PrivateRoomShopView(cog)
     parts = view.to_components()[0]['components']
     assert [p['type'] for p in parts] == [10, 14, 10, 1]
-    assert t('privateroom.store.welcome') not in parts[0]['content']
-    assert t('privateroom.store.sponsor', price=500) not in parts[2]['content']
+    assert parts[0]['content'] == '## ' + t('privateroom.store.title')
+    assert len(parts[2]['content'].splitlines()) == 3
     assert all(b['label'] and not b.get('emoji') for b in parts[-1]['components'])
+
+
+def test_sponsor_savings_follow_configured_prices():
+    cog = _cog()
+    cog.gradient_config.update(price=750, sponsor_price=525)
+    text = PrivateRoomShopView(cog).to_components()[0]['components'][2]['content']
+    assert t('privateroom.store.sponsor', discount=225) in text.splitlines()
+    cog.gradient_config['sponsor_price'] = 750
+    text = PrivateRoomShopView(cog).to_components()[0]['components'][2]['content']
+    assert len(text.splitlines()) == 3
 
 
 def test_full_room_store_keeps_renewal_and_omits_zero_bonus():

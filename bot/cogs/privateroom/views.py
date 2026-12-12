@@ -101,8 +101,6 @@ class PrivateRoomShopView(discord.ui.LayoutView):
             return
 
         title = f"## {t('privateroom.store.title')}"
-        if rooms_enabled:
-            title += "\n" + t('privateroom.store.welcome')
         reward = getattr(cog, 'daily_reward', None)
         if reward:
             title += "\n" + t('privateroom.store.checkin', reward=reward)
@@ -118,8 +116,8 @@ class PrivateRoomShopView(discord.ui.LayoutView):
     def _add_gradient(self, panel: discord.ui.Container, gradient: dict, show_banner: bool):
         heading = t('privateroom.store.gradient')
         price = t('privateroom.store.terms', price=gradient['price'], days=gradient['duration_days'])
-        if gradient.get('sponsor_role_id'):
-            price += '　' + t('privateroom.store.sponsor', price=gradient['sponsor_price'])
+        if gradient.get('sponsor_role_id') and gradient['sponsor_price'] < gradient['price']:
+            price += '\n' + t('privateroom.store.sponsor', discount=gradient['price'] - gradient['sponsor_price'])
         panel.add_item(discord.ui.Separator())
         panel.add_item(discord.ui.TextDisplay(f"### {heading}\n{price}\n{t('privateroom.store.choices')}"))
         if show_banner:
