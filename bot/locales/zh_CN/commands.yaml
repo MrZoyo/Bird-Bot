@@ -190,7 +190,7 @@ privateroom:
   privateroom_reset:
     description: "重置私人房间系统（仅管理员）"
   privateroom_setup:
-    description: "设置私人房间商店（仅管理员）"
+    description: "设置积分商店（仅管理员）"
     params:
       channel: "要放置商店的频道"
   privateroom_fix:

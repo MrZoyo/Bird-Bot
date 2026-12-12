@@ -43,6 +43,12 @@ class PurchaseModal(discord.ui.Modal):
             )
             return
 
+        if not await self.cog._room_store_open(interaction):
+            return
+        async with self.cog.gradient.checkout_lock(interaction.user.id):
+            await self._checkout(interaction)
+
+    async def _checkout(self, interaction: discord.Interaction):
         # 处理续费逻辑
         if self.is_renewal:
             await self.cog.process_advance_renewal(interaction, self.cost)

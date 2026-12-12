@@ -154,6 +154,24 @@ ShopCog 提供积分余额、交易记录、每日签到和补签。公开签到
 
 ### PrivateRoomCog
 
+#### 积分商店
+
+保持 `main.features.privateroom` 和 `main.features.shop` 开启，各服独立编辑 `bot/config/privateroom.yaml` 后重启。原有商店消息会原地更新，无需重置房间或重新发帖。
+
+| 配置项 | 默认值 | 用途 |
+|---|---|---|
+| `shop_enabled` | `true` | 展示私人房间，允许购买、续费和误删恢复 |
+| `gradient.enabled` | `false` | 展示渐变昵称，允许开通、切换、关闭和续费 |
+| `gradient.role_ids` | 三项均为 0 | 为本服的 `glacier`、`sunset`、`nebula` 填写不同的 Discord 身份组 ID |
+| `gradient.sponsor_role_id` | 0 | 设为 0 时使用 `role.signature.helper_role_id` |
+| `gradient.duration_days`、`price`、`sponsor_price` | 31、600、500 | 每期天数、普通积分价、赞助积分价，开通和续费同价 |
+
+预先在 Discord 创建三种无权限、不可授予额外频道访问权的渐变身份组。放在负责发放和管理的机器人及版主之下、普通颜色之上。商店读取 `resources/images/shop/gradient-roles.png`。首次开启时机器人会按名称复用或创建 `shop_glacier`、`shop_sunset`、`shop_nebula` 应用表情。缺图或表情不可用时保留文字按钮。身份组图标需另行在服务器设置中上传。
+
+点击色名可查看仅自己可见的开通确认。持卡用户点击其他颜色可免费切换，再点同色恢复原色，期限不变。个人回执可进入续费确认，续期从原到期时间延长，不自动扣款。关闭商品会隐藏对应控件，已有房间和月卡仍按期清理。月卡每分钟检查一次，失败会重试。仅卖月卡时无需先创建房间分类。
+
+#### 私人房间
+
 功能键：`privateroom`
 配置：`bot/config/privateroom.yaml`、`bot/config/role.yaml`
 

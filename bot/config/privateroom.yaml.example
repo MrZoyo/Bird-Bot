@@ -18,3 +18,20 @@ max_rooms: 40
 renewal_days_threshold: 7
 # 续费时延长的天数；正常房间从当前 end_date 延长，滞留过期 active 房间从当前时间延长。
 renewal_extend_days: 31
+
+# 商店按部署单独设置。shop_enabled 只控制私人房间出售、续费和恢复，已有房间仍按期清理。
+shop_enabled: true
+gradient:
+  # 仅在本服创建并填好三个纯装饰身份组后启用。关闭后已发月卡仍会到期回收。
+  enabled: false
+  # 以下为首次开通或续费的天数、普通积分价和赞助积分价，不使用房间语音折扣。
+  duration_days: 31
+  price: 600
+  sponsor_price: 500
+  # 赞助身份组 ID。0 表示沿用 role.signature.helper_role_id。
+  sponsor_role_id: 0
+  # Discord 身份组 ID，必须互不相同、无权限且位于机器人下方。中文名称在 locale 中配置。
+  role_ids:
+    glacier: 0
+    sunset: 0
+    nebula: 0

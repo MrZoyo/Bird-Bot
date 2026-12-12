@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/en/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.0.12-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Current release: Bird Bot v2.0.12">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.0.13-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Current release: Bird Bot v2.0.13">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -229,6 +229,8 @@ Before upgrading:
 4. Restart the bot and inspect startup logs for skipped cogs or migration errors.
 
 Database schema migrations run during startup where required. Never use `git reset --hard` or another force-overwriting update on a production checkout with server-specific locale or image changes.
+
+Version 2.0.13 adds optional gradient name passes to the points shop. Room sales stay enabled by default. See [shop settings](docs/en/FEATURES.md#privateroomcog) and the [deployment guide](docs/DEPLOYMENT.md).
 
 Version 2.0.12 ranks equal invite totals by the earliest time reaching that total. Back up the encrypted database before the additive InviteGuard v3 migration; existing monthly settlements remain unchanged. Use the [default minimum-downtime deployment procedure](docs/DEPLOYMENT.md) for production releases.
 

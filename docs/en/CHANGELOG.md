@@ -7,6 +7,13 @@
 
 This file preserves the release notes that previously lived at the bottom of `README.md`. Entries describe the code at the time of each release; current runtime behavior is documented in [FEATURES.md](FEATURES.md).
 
+## 2.0.13 — 2026-12-12
+
+- Enable room sales and gradient passes independently per deployment. Existing installations retain the room-only shop by default. Panels refresh in place.
+- Add 31-day passes for 600 points or 500 for sponsors, with free color switching, original color restoration, manual renewal and expiry cleanup.
+- Include three scenes, matching icons, a banner and application emoji buttons.
+- Back up the database before startup adds `shop_gradient_passes`. Merge new translations with local copy. No dependency changes.
+
 ## 2.0.12 — 2026-11-14
 
 - Break lifetime and monthly invite ties by the earliest time reaching the current total, for both individual and pooled credits.

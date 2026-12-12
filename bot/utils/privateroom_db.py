@@ -282,16 +282,16 @@ class PrivateRoomDatabaseManager(BaseDatabaseManager):
         """检查商店消息是否仍存在于Discord中"""
         channel = bot.get_channel(channel_id)
         if not channel:
-            return False
+            return True  # A cache miss is not evidence that the store message was deleted.
 
         try:
             message = await channel.fetch_message(message_id)
             return message is not None
-        except (discord.NotFound, discord.Forbidden):
-            return False
+        except discord.NotFound as exc:
+            return exc.code != 10008
         except Exception as e:
             logging.error("Error checking private room shop message %s in %s: %s", message_id, fmt_channel(channel), e)
-            return False
+            return True
 
     async def remove_shop_message(self, channel_id: int, message_id: int) -> None:
         """从数据库中移除单个商店消息记录"""

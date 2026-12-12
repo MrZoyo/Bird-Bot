@@ -154,6 +154,24 @@ Panel refresh is retry-safe: transient Discord HTTP or permission failures keep 
 
 ### PrivateRoomCog
 
+#### Points shop
+
+Leave both `main.features.privateroom` and `main.features.shop` enabled. Edit each deployment's `bot/config/privateroom.yaml` and restart. Existing panels update in place. Do not reset rooms to refresh the shop.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `shop_enabled` | `true` | Show room purchase, renewal and restoration |
+| `gradient.enabled` | `false` | Show gradient purchases, switching, removal and renewal |
+| `gradient.role_ids` | All zero | Set distinct guild role IDs for `glacier`, `sunset` and `nebula` |
+| `gradient.sponsor_role_id` | 0 | Zero uses `role.signature.helper_role_id` |
+| `gradient.duration_days`, `price`, `sponsor_price` | 31, 600, 500 | Days per term, standard price and sponsor price for both purchases and renewals |
+
+Create three cosmetic gradient roles without permissions or channel grants. Keep them below the bot and moderation roles and above regular colors. The panel uses `resources/images/shop/gradient-roles.png`. The bot reuses or creates application emojis named `shop_glacier`, `shop_sunset` and `shop_nebula`. Text buttons work if art or emojis are unavailable. Upload role icons separately in server settings.
+
+Click a color to get a private quote. An active pass allows free switching. Click the selected color again to restore the previous appearance without losing time. Renew manually from the private receipt to extend the current expiry. Disabling a product hides its controls while expiry processing continues. Pass cleanup retries every minute. A gradient-only shop requires no room category.
+
+#### Private rooms
+
 Feature key: `privateroom`
 Config: `bot/config/privateroom.yaml`, `bot/config/role.yaml`
 

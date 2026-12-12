@@ -85,63 +85,117 @@ class ConfirmPurchaseView(discord.ui.View):
 
 
 class PrivateRoomShopView(discord.ui.LayoutView):
-    def __init__(self, cog, *, available_rooms: int | None = None):
-        super().__init__(timeout=None)  # 永久有效
+    def __init__(self, cog, *, available_rooms: int | None = None, show_banner: bool = False):
+        super().__init__(timeout=None)
         self.cog = cog
         self.available_rooms = available_rooms
+        rooms_enabled = cog.conf.get('shop_enabled', True)
+        gradient = getattr(cog, 'gradient_config', {})
 
-        # 加载消息文本
+        if not gradient.get('enabled'):
+            if rooms_enabled:
+                # Preserve the deployment's existing single-product copy and layout.
+                self.add_item(self._room_store())
+            else:
+                self.add_item(discord.ui.TextDisplay(f"## {t('privateroom.store.title')}\n{t('privateroom.store.closed')}"))
+            return
 
-        # 添加购买按钮
-        purchase_button = discord.ui.Button(
-            style=discord.ButtonStyle.primary,
-            label=t('privateroom.messages.shop_button_label'),
-            custom_id='purchase_privateroom'
-        )
-        purchase_button.callback = self.purchase_callback
+        title = f"## {t('privateroom.store.title')}"
+        reward = getattr(cog, 'daily_reward', None)
+        if reward:
+            title += "\n-# " + t('privateroom.store.checkin', reward=reward)
+        panel = discord.ui.Container(discord.ui.TextDisplay(title), accent_color=0x8791FF)
+        self._add_gradient(panel, gradient, show_banner)
+        if rooms_enabled:
+            self._add_rooms(panel)
+        self.add_item(panel)
 
-        # 添加提前续费按钮
-        renewal_button = discord.ui.Button(
+    def _add_gradient(self, panel: discord.ui.Container, gradient: dict, show_banner: bool):
+        heading = t('privateroom.store.gradient', price=gradient['price'], days=gradient['duration_days'])
+        description = t('privateroom.store.choices')
+        if gradient.get('sponsor_role_id'):
+            description = t('privateroom.store.sponsor', price=gradient['sponsor_price']) + '\n' + description
+        panel.add_item(discord.ui.Separator())
+        panel.add_item(discord.ui.TextDisplay(f"### {heading}\n{description}"))
+        if show_banner:
+            gallery = discord.ui.MediaGallery()
+            gallery.add_item(media='attachment://gradient-roles.png', description=t('privateroom.store.banner'))
+            panel.add_item(gallery)
+        panel.add_item(discord.ui.ActionRow(
+            self._color_button('glacier', t('privateroom.gradient.glacier')),
+            self._color_button('sunset', t('privateroom.gradient.sunset')),
+            self._color_button('nebula', t('privateroom.gradient.nebula')),
+        ))
+
+    def _color_button(self, key: str, label: str) -> discord.ui.Button:
+        button = discord.ui.Button(
             style=discord.ButtonStyle.secondary,
-            label=t('privateroom.messages.shop_renewal_button_label'),
-            custom_id='advance_renewal_privateroom'
+            label=label,
+            emoji=getattr(self.cog, 'gradient_emojis', {}).get(key),
+            custom_id=f'shop:gradient:{key}',
         )
-        renewal_button.callback = self.renewal_callback
 
-        # 添加恢复按钮
-        restore_button = discord.ui.Button(
-            style=discord.ButtonStyle.success,
-            label=t('privateroom.messages.shop_restore_button_label'),
-            custom_id='restore_privateroom'
+        async def select_color(interaction: discord.Interaction):
+            await self.cog.gradient.select(interaction, key)
+
+        button.callback = select_color
+        return button
+
+    def _add_rooms(self, panel: discord.ui.Container):
+        conf = self.cog.conf
+        heading = t('privateroom.store.room', price=conf['points_cost'], days=conf['room_duration_days'])
+        description = t(
+            'privateroom.store.availability',
+            available=self.available_rooms if self.available_rooms is not None else conf['max_rooms'],
+            total=conf['max_rooms'],
+            hours=conf['voice_hours_threshold'],
         )
-        restore_button.callback = self.restore_callback
+        bonus = conf.get('booster_discount_hours', 30)
+        footer = t('privateroom.store.bonus', hours=bonus) if bonus else ''
+        footer += t('privateroom.store.expiration')
+        panel.add_item(discord.ui.Separator())
+        panel.add_item(discord.ui.TextDisplay(f"### {heading}\n{description}\n-# {footer}"))
+        panel.add_item(discord.ui.ActionRow(*self._room_buttons(
+            t('privateroom.store.purchase'), t('privateroom.store.renewal'), t('privateroom.store.restore'),
+        )))
 
-        thumbnail_url = None
-        if self.cog.bot.user.avatar:
-            thumbnail_url = self.cog.bot.user.avatar.url
-
+    def _room_store(self) -> discord.ui.Container:
+        avatar = self.cog.bot.user.avatar
         max_rooms = self.cog.conf['max_rooms']
-        shown_available_rooms = (
-            available_rooms
-            if available_rooms is not None
-            else max_rooms
-        )
-
-        self.add_item(build_panel_container(
+        return build_panel_container(
             title=t('privateroom.messages.shop_title'),
             description=t('privateroom.messages.shop_description').format(
                 points_cost=self.cog.conf['points_cost'],
                 duration=self.cog.conf['room_duration_days'],
                 hours_threshold=self.cog.conf['voice_hours_threshold'],
                 booster_hours=self.cog.conf.get('booster_discount_hours', 30),
-                available_rooms=shown_available_rooms,
+                available_rooms=self.available_rooms if self.available_rooms is not None else max_rooms,
                 max_rooms=max_rooms,
             ),
             footer=t('privateroom.messages.shop_footer'),
             accent_color=discord.Color.purple(),
-            thumbnail_url=thumbnail_url,
-            buttons=[purchase_button, renewal_button, restore_button],
-        ))
+            thumbnail_url=avatar.url if avatar else None,
+            buttons=self._room_buttons(
+                t('privateroom.messages.shop_button_label'),
+                t('privateroom.messages.shop_renewal_button_label'),
+                t('privateroom.messages.shop_restore_button_label'),
+            ),
+        )
+
+    def _room_buttons(self, buy: str, renew: str, restore: str) -> list[discord.ui.Button]:
+        purchase_button = discord.ui.Button(
+            style=discord.ButtonStyle.primary, label=buy, custom_id='purchase_privateroom',
+        )
+        renewal_button = discord.ui.Button(
+            style=discord.ButtonStyle.secondary, label=renew, custom_id='advance_renewal_privateroom',
+        )
+        restore_button = discord.ui.Button(
+            style=discord.ButtonStyle.secondary, label=restore, custom_id='restore_privateroom',
+        )
+        purchase_button.callback = self.purchase_callback
+        renewal_button.callback = self.renewal_callback
+        restore_button.callback = self.restore_callback
+        return [purchase_button, renewal_button, restore_button]
 
     async def purchase_callback(self, interaction: discord.Interaction):
         await self.cog.handle_purchase_request(interaction)

@@ -15,11 +15,12 @@ from bot.utils import (
     fmt_channel,
     fmt_user,
 )
-from bot.utils.components_v2 import clear_legacy_message_payload
 from bot.utils.i18n import t
 from bot.utils.privateroom_db import PrivateRoomDatabaseManager
 from bot.utils.task_helpers import wait_until_ready_or_stop
 
+from .gradient import GradientService
+from .store import BANNER, application_emojis, gradient_settings
 from .views import (
     ConfirmPurchaseView,
     PrivateRoomShopView,
@@ -41,13 +42,34 @@ class PrivateRoomCog(commands.Cog):
         # 初始化数据库管理器
         self.db = PrivateRoomDatabaseManager(self.db_path)
         self.shop_db = ShopDatabaseManager(self.db_path)
+        self.daily_reward = (config.get_config('shop', silent=True).get('checkin_daily_reward')
+                             if config.is_feature_enabled('shop') else None)
+        self.gradient_config = gradient_settings(self.conf, self.role_config)
+        self.gradient = GradientService(self)
+        self.gradient_emojis = {}
+        self._refresh_lock = asyncio.Lock()
 
-        # 启动过期房间检查任务
+    async def cog_load(self):
+        await self.db.initialize_database()
+        await self.gradient.initialize()
         self.check_expired_rooms.start()
+        self.check_gradient_passes.start()
 
     def cog_unload(self):
-        # 停止任务
         self.check_expired_rooms.cancel()
+        self.check_gradient_passes.cancel()
+
+    @tasks.loop(minutes=1)
+    async def check_gradient_passes(self):
+        # Already issued passes still expire when new sales are switched off.
+        try:
+            await self.gradient.expire()
+        except Exception:
+            logging.exception("Gradient pass expiry scan failed, retrying next minute")
+
+    @check_gradient_passes.before_loop
+    async def before_gradient_passes(self):
+        await wait_until_ready_or_stop(self.bot, self.check_gradient_passes, 'PrivateRoomCog.check_gradient_passes')
 
     def _renewal_days_remaining(self, end_date: datetime, now: datetime | None = None) -> int:
         now = now or datetime.now()
@@ -117,7 +139,10 @@ class PrivateRoomCog(commands.Cog):
 
         # 检查并发送续费提醒
         logging.info("Checking for rooms eligible for renewal reminder...")
-        await self.check_and_send_renewal_reminders()
+        if self.conf.get('shop_enabled', True):
+            await self.check_and_send_renewal_reminders()
+            if expired_rooms:
+                await self.update_shop_messages()
 
     @check_expired_rooms.before_loop
     async def before_check_expired_rooms(self):
@@ -168,7 +193,7 @@ class PrivateRoomCog(commands.Cog):
 
             # 获取商店消息
             shop_messages = await self.db.get_shop_messages()
-            if shop_messages:
+            if self.conf.get('shop_enabled', True) and shop_messages:
                 # 使用第一个商店消息
                 channel_id, message_id = shop_messages[0]
 
@@ -500,7 +525,7 @@ class PrivateRoomCog(commands.Cog):
     @app_commands.command(
         name="privateroom_setup",
         description=locale_str(
-            "Set up the private room shop (admin only)",
+            "Set up the points shop (admin only)",
             key="privateroom.privateroom_setup.description",
         ),
     )
@@ -519,8 +544,7 @@ class PrivateRoomCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
 
         # 检查是否已初始化
-        category_id = await self.db.get_category_id()
-        if not category_id:
+        if self.conf.get('shop_enabled', True) and not await self.db.get_category_id():
             await interaction.followup.send(t('privateroom.messages.error_no_category'), ephemeral=True)
             return
 
@@ -536,12 +560,7 @@ class PrivateRoomCog(commands.Cog):
                 await interaction.followup.send("指定的频道必须是文字频道。", ephemeral=True)
                 return
 
-            # 创建商店视图
-            available_rooms = self.conf['max_rooms'] - await self.db.get_active_rooms_count()
-            view = PrivateRoomShopView(self, available_rooms=available_rooms)
-
-            # 发送消息到指定频道
-            message = await target_channel.send(view=view)
+            message = await self._publish_store(target_channel, await self._available_rooms())
 
             # 保存消息ID到数据库
             await self.db.save_shop_message(target_channel.id, message.id)
@@ -646,9 +665,17 @@ class PrivateRoomCog(commands.Cog):
 
         return actual_hours, percentage, discount, final_cost, is_booster, bonus_hours
 
+    async def _room_store_open(self, interaction: discord.Interaction) -> bool:
+        if self.conf.get('shop_enabled', True):
+            return True
+        await interaction.followup.send(t('privateroom.store.room_disabled'), ephemeral=True)
+        return False
+
     async def handle_purchase_request(self, interaction: discord.Interaction):
         """处理购买私人房间的请求"""
         await interaction.response.defer(ephemeral=True)
+        if not await self._room_store_open(interaction):
+            return
 
         user = interaction.user
         user_id = user.id
@@ -800,6 +827,8 @@ class PrivateRoomCog(commands.Cog):
     async def handle_advance_renewal_request(self, interaction: discord.Interaction):
         """处理提前续费私人房间的请求"""
         await interaction.response.defer(ephemeral=True)
+        if not await self._room_store_open(interaction):
+            return
 
         user = interaction.user
         user_id = user.id
@@ -979,6 +1008,8 @@ class PrivateRoomCog(commands.Cog):
     async def handle_restore_request(self, interaction: discord.Interaction):
         """Handle the request to restore a private room"""
         await interaction.response.defer(ephemeral=True)
+        if not await self._room_store_open(interaction):
+            return
 
         user = interaction.user
         user_id = user.id
@@ -1589,52 +1620,35 @@ class PrivateRoomCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        """当机器人准备就绪时调用"""
-        # 初始化数据库
-        await self.db.initialize_database()
-
-        # 验证并清理不存在的商店消息
-        await self.verify_shop_messages()
-
-        # 恢复商店消息的交互性
-        await self.restore_shop_views()
-
-        # 更新商店消息确保显示正确
+        if self.gradient_config['enabled']:
+            self.gradient_emojis = await application_emojis(self.bot)
         await self.update_shop_messages()
-
         logging.info("PrivateRoom Cog is ready")
 
-    async def restore_shop_views(self):
-        """恢复所有商店消息的交互视图"""
-        shop_messages = await self.db.get_shop_messages()
+    async def _available_rooms(self) -> int | None:
+        if not self.conf.get('shop_enabled', True):
+            return None
+        return max(0, self.conf['max_rooms'] - await self.db.get_active_rooms_count())
 
-        for channel_id, message_id in shop_messages:
-            channel = self.bot.get_channel(channel_id)
-            if not channel:
-                continue
-
+    async def _publish_store(self, channel, available_rooms, message=None):
+        """Use a fresh upload on edits as well as sends, never a stale attachment URL."""
+        gradient = getattr(self, 'gradient_config', {}).get('enabled')
+        banner = None
+        if gradient:
             try:
-                message = await channel.fetch_message(message_id)
-                if message:
-                    # 重新添加商店视图，并把旧 embed 面板迁为 Components v2。
-                    view = PrivateRoomShopView(self)
-                    await message.edit(
-                        **clear_legacy_message_payload(),
-                        view=view,
-                    )
-
-                    logging.info(
-                        "Restored private room shop view for message %s in %s",
-                        message_id,
-                        fmt_channel(channel),
-                    )
-            except (discord.NotFound, discord.Forbidden) as e:
-                logging.error(
-                    "Failed to restore private room shop view for message %s in %s: %s",
-                    message_id,
-                    fmt_channel(channel),
-                    e,
-                )
+                banner = discord.File(BANNER)
+            except OSError:
+                logging.warning("Missing shop banner for %s", fmt_channel(channel))
+        try:
+            view = PrivateRoomShopView(self, available_rooms=available_rooms, show_banner=bool(banner))
+            if message is not None:
+                return await message.edit(content=None, embed=None, attachments=[banner] if banner else [], view=view)
+            if banner:
+                return await channel.send(view=view, file=banner)
+            return await channel.send(view=view)
+        finally:
+            if banner:
+                banner.close()
 
     @app_commands.command(
         name="privateroom_list",
@@ -1735,44 +1749,28 @@ class PrivateRoomCog(commands.Cog):
             )
 
     async def update_shop_messages(self):
-        """Update all shop messages with current available room count"""
-        try:
-            # Get active room count
-            active_count = await self.db.get_active_rooms_count()
-            available_count = self.conf.get('max_rooms', 40) - active_count
-
-            # Get all shop messages
-            shop_messages = await self.db.get_shop_messages()
-
-            if not shop_messages:
-                # 没有商店消息，不需要更新
+        """One edit restores persistent buttons, artwork and current availability."""
+        async with self._refresh_lock:
+            try:
+                available = await self._available_rooms()
+                messages = await self.db.get_shop_messages()
+            except Exception:
+                logging.exception("Could not load store panels")
                 return
 
-            for channel_id, message_id in shop_messages:
+            for channel_id, message_id in messages:
                 channel = self.bot.get_channel(channel_id)
                 if not channel:
+                    logging.warning("Store channel unavailable: %s", fmt_channel(channel_id))
                     continue
-
                 try:
                     message = await channel.fetch_message(message_id)
-                    if not message:
-                        continue
-
-                    # Update the Components v2 shop panel.
-                    view = PrivateRoomShopView(self, available_rooms=available_count)
-                    await message.edit(
-                        **clear_legacy_message_payload(),
-                        view=view,
-                    )
-
-                except (discord.NotFound, discord.Forbidden):
-                    continue
-                except Exception as e:
-                    logging.error(
-                        "Error updating private room shop message %s in %s: %s",
-                        message_id,
-                        fmt_channel(channel),
-                        e,
-                    )
-        except Exception as e:
-            logging.error(f"Error in update_shop_messages: {e}")
+                    await self._publish_store(channel, available, message)
+                    logging.info("Restored store message %s in %s", message_id, fmt_channel(channel))
+                except discord.NotFound as exc:
+                    if exc.code == 10008:
+                        await self.db.remove_shop_message(channel_id, message_id)
+                    else:
+                        logging.warning("Store unavailable in %s: %s", fmt_channel(channel), exc)
+                except Exception:
+                    logging.exception("Could not update store message %s in %s", message_id, fmt_channel(channel))
