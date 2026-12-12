@@ -169,15 +169,15 @@ ShopCog 提供积分余额、交易记录、每日签到和补签。公开签到
 |---|---|---|
 | `shop_enabled` | `true` | 展示私人房间，允许购买、续费和误删恢复 |
 | `gradient.enabled` | `false` | 展示渐变昵称，允许开通、切换、关闭和续费 |
-| `gradient.role_ids` | 三项均为 0 | 为本服的 `glacier`、`sunset`、`nebula` 填写不同的 Discord 身份组 ID |
+| `gradient.role_ids` | 全部为 0 | 冰川 `glacier`、落日 `sunset`、星云 `nebula` 为必填项。萤火 `firefly` 可省略或设为 `0` |
 | `gradient.sponsor_role_id` | 0 | 设为 0 时使用 `role.signature.helper_role_id` |
 | `gradient.duration_days`、`gradient.price`、`gradient.sponsor_price` | 31、600、500 | 每期天数、普通积分价、赞助积分价，开通和续费同价 |
 
-1. 为机器人授予管理身份组权限。预先创建三种无权限、无额外频道访问权的双色渐变身份组。把它们放在机器人和版主之下、普通颜色之上。纯色和全息身份组均不能用于发放月卡。
-2. 将三个 ID 填入 [`gradient.role_ids`](../../bot/config/privateroom.yaml.example)，与赞助身份分开。确认价格和天数后开启 `gradient.enabled`。折扣按普通价减去赞助价计算，默认优惠 100 积分。房间的语音时长抵扣不适用于月卡。
+1. 为机器人授予管理身份组权限。为每款配色创建无权限、无额外频道访问权的双色渐变身份组。把它们放在机器人和版主之下、普通颜色之上。纯色和全息身份组均不能用于发放月卡。
+2. 将各不相同的身份组 ID 填入 [`gradient.role_ids`](../../bot/config/privateroom.yaml.example)，与赞助身份分开。确认价格和天数后开启 `gradient.enabled`。折扣按普通价减去赞助价计算，默认优惠 100 积分。房间的语音时长抵扣不适用于月卡。
 3. 初次发布时，若要售卖房间，先用 `/privateroom_init` 创建房间分类。用 `/privateroom_setup <channel>` 发布商店。已有面板会自动更新，勿用 `/privateroom_reset` 做界面刷新。
 
-[商店素材](../../resources/images/shop)包含三款场景和对应的图标。冰川用 `glacier`，落日用 `sunset`，星云用 `nebula`。商店读取 `gradient-roles.png`。首次开启时机器人会按名称复用或创建 `shop_glacier`、`shop_sunset`、`shop_nebula` 应用表情。缺图或表情不可用时保留文字按钮。身份组图标需另行在服务器设置中上传。
+[商店素材](../../resources/images/shop)包含各款场景和身份图标。三色使用 `gradient-roles.png`。为萤火设置 `#C1FA70` → `#35E887` 渐变、上传 `firefly-icon.png` 并填写 `gradient.role_ids.firefly` 后，商店改用 `gradient-roles-4.png` 和一排四个按钮。机器人为已启用的配色复用或创建 `shop_<配色键>` 应用表情（如 `shop_firefly`）。表情不可用时仍可点击文字按钮。
 
 点击色名可查看仅自己可见的开通确认。确认时重新核对赞助身份、价格、期限和积分余额。持卡用户点击其他颜色可免费切换，再点同色恢复原色，期限不变。个人回执可进入续费确认，续期从原到期时间延长，不自动扣款。关闭商品会隐藏对应控件，已有房间和月卡仍按期清理。月卡每分钟检查一次，失败会重试。仅卖月卡时无需先创建房间分类。
 

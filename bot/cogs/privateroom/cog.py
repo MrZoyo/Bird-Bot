@@ -20,7 +20,7 @@ from bot.utils.privateroom_db import PrivateRoomDatabaseManager
 from bot.utils.task_helpers import wait_until_ready_or_stop
 
 from .gradient import GradientService
-from .store import BANNER, application_emojis, gradient_settings
+from .store import application_emojis, gradient_banner, gradient_settings
 from .views import (
     ConfirmPurchaseView,
     PrivateRoomShopView,
@@ -1621,7 +1621,7 @@ class PrivateRoomCog(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self):
         if self.gradient_config['enabled']:
-            self.gradient_emojis = await application_emojis(self.bot)
+            self.gradient_emojis = await application_emojis(self.bot, self.gradient_config['role_ids'])
         await self.update_shop_messages()
         logging.info("PrivateRoom Cog is ready")
 
@@ -1636,7 +1636,7 @@ class PrivateRoomCog(commands.Cog):
         banner = None
         if gradient:
             try:
-                banner = discord.File(BANNER)
+                banner = discord.File(gradient_banner(self.gradient_config))
             except OSError:
                 logging.warning("Missing shop banner for %s", fmt_channel(channel))
         try:

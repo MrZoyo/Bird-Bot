@@ -7,6 +7,7 @@ from bot.utils.components_v2 import build_panel_container
 from bot.utils.i18n import t
 
 from .modals import PurchaseModal
+from .store import gradient_banner
 
 
 class ConfirmPurchaseView(discord.ui.View):
@@ -120,14 +121,14 @@ class PrivateRoomShopView(discord.ui.LayoutView):
             price += '\n' + t('privateroom.store.sponsor', discount=gradient['price'] - gradient['sponsor_price'])
         panel.add_item(discord.ui.Separator())
         panel.add_item(discord.ui.TextDisplay(f"### {heading}\n{price}\n{t('privateroom.store.choices')}"))
+        colors = gradient['role_ids']
         if show_banner:
             gallery = discord.ui.MediaGallery()
-            gallery.add_item(media='attachment://gradient-roles.png', description=t('privateroom.store.banner'))
+            description = t('privateroom.store.banner_four') if 'firefly' in colors else t('privateroom.store.banner')
+            gallery.add_item(media=f'attachment://{gradient_banner(gradient).name}', description=description)
             panel.add_item(gallery)
         panel.add_item(discord.ui.ActionRow(
-            self._color_button('glacier', t('privateroom.gradient.glacier')),
-            self._color_button('sunset', t('privateroom.gradient.sunset')),
-            self._color_button('nebula', t('privateroom.gradient.nebula')),
+            *(self._color_button(key, t(f'privateroom.gradient.{key}')) for key in colors),
         ))
 
     def _color_button(self, key: str, label: str) -> discord.ui.Button:

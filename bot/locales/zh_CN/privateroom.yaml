@@ -126,6 +126,7 @@ gradient:
   glacier: 冰川
   sunset: 落日
   nebula: 星云
+  firefly: 萤火
   unavailable: 渐变昵称暂不可用，请稍后再试或联系管理员。
   changed: 本次没有扣分。月卡状态、价格或余额有变化，请回到商店重新选择。
   error: 暂时无法确认操作结果。请先查看积分记录和身份组，如有异常请联系管理员。
@@ -134,7 +135,7 @@ gradient:
   renew_title: '### ⏰ 续费渐变月卡'
   quote: |-
     确认后扣除 **{price}** 积分，增加 **{days}** 天有效期。当前余额 **{balance}** 积分。
-    三款颜色随时免费切换。到期恢复原色，不自动续费。
+    所有配色随时免费切换。到期恢复原色，不自动续费。
   confirm_buy: 确认开通
   confirm_renew: 确认续费
   renew: 续费月卡
@@ -156,6 +157,7 @@ store:
   sponsor: '🚀 **助力福利** 优惠 **{discount}** 积分'
   choices: 一次订阅 任选任换
   banner: 冰川（青蓝）、落日（金粉）、星云（紫粉）渐变效果示意
+  banner_four: 上排为冰川（青蓝）、落日（金粉），下排为星云（紫粉）、萤火（嫩绿到翡翠绿）
   room: 🏠 私人房间
   availability: '剩余 {available}/{total} 间'
   full: 暂时满房

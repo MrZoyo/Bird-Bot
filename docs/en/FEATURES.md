@@ -169,15 +169,15 @@ Leave both `main.features.privateroom` and `main.features.shop` enabled. Edit ea
 |---|---|---|
 | `shop_enabled` | `true` | Show room purchase, renewal and restoration |
 | `gradient.enabled` | `false` | Show gradient purchases, switching, removal and renewal |
-| `gradient.role_ids` | All zero | Set distinct guild role IDs for `glacier`, `sunset` and `nebula` |
+| `gradient.role_ids` | All zero | Set distinct role IDs for `glacier`, `sunset` and `nebula`. Omit `firefly` or set it to `0` to keep three colors |
 | `gradient.sponsor_role_id` | 0 | Zero uses `role.signature.helper_role_id` |
 | `gradient.duration_days`, `gradient.price`, `gradient.sponsor_price` | 31, 600, 500 | Days per term, standard price and sponsor price for both purchases and renewals |
 
-1. Give the bot Manage Roles and create three two-color gradient roles without permissions or channel grants. Keep them below the bot and moderation roles and above ordinary colors. Solid and holographic roles are ineligible.
-2. Set [`gradient.role_ids`](../../bot/config/privateroom.yaml.example) to three distinct role IDs separate from the sponsor role. Check the prices and duration, then enable `gradient.enabled`. The shop displays the difference between the two prices, 100 points by default. Room voice discounts do not apply to passes.
+1. Give the bot Manage Roles and create a two-color gradient role for each color option without permissions or channel grants. Keep them below the bot and moderation roles and above ordinary colors. Solid and holographic roles are ineligible.
+2. Set [`gradient.role_ids`](../../bot/config/privateroom.yaml.example) to distinct role IDs separate from the sponsor role. Check the prices and duration, then enable `gradient.enabled`. The shop displays the difference between the two prices, 100 points by default. Room voice discounts do not apply to passes.
 3. For a new shop selling rooms, create the category with `/privateroom_init` before publishing with `/privateroom_setup <channel>`. Existing panels refresh automatically. Never use `/privateroom_reset` to refresh a panel.
 
-[Shop artwork](../../resources/images/shop) includes three scenes and corresponding icons for `glacier`, `sunset` and `nebula`. The panel uses `gradient-roles.png`. The bot reuses or creates application emojis named `shop_glacier`, `shop_sunset` and `shop_nebula`. Text buttons work if art or emojis are unavailable. Upload role icons separately in server settings.
+[Shop artwork](../../resources/images/shop) includes a scene and role icon for each color. Three colors use `gradient-roles.png`. For Firefly, create a `#C1FA70` → `#35E887` role, upload `firefly-icon.png` in server settings and set `gradient.role_ids.firefly`. The panel then uses `gradient-roles-4.png` with four buttons in one row. The bot reuses or creates a `shop_<color>` application emoji for each enabled color (for example `shop_firefly`). Text buttons still work if emojis are unavailable.
 
 Click a color to get a private quote. Confirmation rechecks sponsor eligibility, pricing, duration and balance. An active pass allows free switching. Click the selected color again to restore the previous appearance without losing time. Renew manually from the private receipt to extend the current expiry. Disabling a product hides its controls while expiry processing continues. Pass cleanup retries every minute. A gradient-only shop requires no room category.
 

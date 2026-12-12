@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/zh-CN/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.1.0-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="当前版本：Bird Bot v2.1.0">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.1.1-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="当前版本：Bird Bot v2.1.1">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -68,9 +68,9 @@
 
 ## 预览
 
-[渐变昵称月卡](docs/zh-CN/FEATURES.md#privateroomcog)提供冰川、落日和星云三种配色。一张月卡可免费切换三色。
+[渐变昵称月卡](docs/zh-CN/FEATURES.md#privateroomcog)支持冰川、落日、星云和可选的萤火。月卡有效期内可免费切换所有已启用的配色。
 
-![冰川、落日、星云三种渐变昵称配色](resources/images/shop/gradient-roles.png)
+![冰川、落日、星云、萤火四款渐变昵称配色](resources/images/shop/gradient-roles-4.png)
 
 | 组队面板 | 成就面板 | 排行榜面板 |
 | --- | --- | --- |
@@ -231,6 +231,10 @@ uv sync --frozen --python 3.12.3
 4. 重启 Bot，检查启动日志中是否有跳过的 cog 或迁移错误。
 
 需要时，数据库 schema 迁移会在启动阶段执行。生产 checkout 包含服务器专用 locale 或图片修改时，切勿使用 `git reset --hard` 或其他强制覆盖式更新。
+
+### 从 2.1.0 升级到 2.1.1
+
+如需启用萤火，按[商店说明](docs/zh-CN/FEATURES.md#privateroomcog)创建身份组并设置 `gradient.role_ids.firefly`。原三色配置可继续使用，无需迁移数据库。
 
 ### 从 2.0.12 升级到 2.1.0
 

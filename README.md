@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/en/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.1.0-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Current release: Bird Bot v2.1.0">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.1.1-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Current release: Bird Bot v2.1.1">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -70,9 +70,9 @@ For command-by-command behavior and feature-specific gotchas, see the [feature r
 
 ## Preview
 
-One [gradient name pass](docs/en/FEATURES.md#privateroomcog) unlocks Glacier, Sunset and Nebula. Switch among all three at no extra cost.
+A [gradient name pass](docs/en/FEATURES.md#privateroomcog) lets members switch between Glacier, Sunset, Nebula and the optional Firefly at no extra cost.
 
-![Glacier, Sunset and Nebula gradient name colors](resources/images/shop/gradient-roles.png)
+![Glacier, Sunset, Nebula and Firefly gradient name colors](resources/images/shop/gradient-roles-4.png)
 
 | Team-up panel | Achievement panel | Ranking panel |
 | --- | --- | --- |
@@ -233,6 +233,10 @@ Before upgrading:
 4. Restart the bot and inspect startup logs for skipped cogs or migration errors.
 
 Database schema migrations run during startup where required. Never use `git reset --hard` or another force-overwriting update on a production checkout with server-specific locale or image changes.
+
+### Upgrading from 2.1.0 to 2.1.1
+
+To enable Firefly, [create its role](docs/en/FEATURES.md#privateroomcog) and set `gradient.role_ids.firefly`. Existing three-color configurations still work. No database migration is required.
 
 ### Upgrading from 2.0.12 to 2.1.0
 

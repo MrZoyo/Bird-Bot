@@ -18,7 +18,7 @@ class Member:
         self.roles = [r for r in self.roles if r not in roles]
 
     async def add_roles(self, role, **kwargs):
-        assert not any(r.id in {1, 2, 3} for r in self.roles)
+        assert not any(r.id in {1, 2, 3, 6} for r in self.roles)
         self.roles.append(role)
 
 
@@ -32,7 +32,7 @@ class Shop:
         )
         self.roles = {i: SimpleNamespace(id=i, is_assignable=lambda: True, permissions=SimpleNamespace(value=0),
                                          secondary_colour=1, tertiary_colour=None)
-                      for i in range(1, 6)}
+                      for i in range(1, 7)}
         self.member = Member([self.roles[5]])
         self.guild = SimpleNamespace(
             id=7, fetch_member=AsyncMock(return_value=self.member), get_role=self.roles.get,
@@ -96,6 +96,50 @@ def test_gradient_sponsor_purchase_switch_toggle_and_renew(tmp_path):
             assert await s.shop_db.get_user_balance(42) == 500
             assert await s.shop_db.get_transaction_count(42) == 2
 
+    asyncio.run(scenario())
+
+
+def test_existing_pass_gets_firefly_for_free_and_tracks_it_until_expiry(tmp_path, monkeypatch):
+    async def scenario():
+        async with fixture(tmp_path) as s:
+            assert await s.click('firefly') is None
+            await s.click(view=await s.click('glacier'))
+            first = await s.gradient.db.get(42)
+            assert first.role_ids == {1, 2, 3}
+            s.gradient_config['role_ids']['firefly'] = 6
+            await s.click('firefly')
+            assert s.member.roles == [s.roles[5], s.roles[6]]
+            upgraded = await s.gradient.db.get(42)
+            assert upgraded.role_ids == {1, 2, 3, 6}
+            assert upgraded.expires_at == first.expires_at
+            await s.click('firefly')
+            assert s.member.roles == [s.roles[5]]
+            status = await s.click('firefly')
+            assert await s.shop_db.get_transaction_count(42) == 1
+            assert await s.shop_db.get_user_balance(42) == 900
+            await s.click(view=await s.click(view=status))
+            end = (await s.gradient.db.get(42)).expires_at
+            assert end == first.expires_at + 31 * 86400
+            assert await s.shop_db.get_user_balance(42) == 300
+            assert s.member.roles == [s.roles[5], s.roles[6]]
+            del s.gradient_config['role_ids']['firefly']
+            monkeypatch.setattr(gradient, 'time', SimpleNamespace(time=lambda: end))
+            await gradient.GradientService(s).expire()
+            assert s.member.roles == [s.roles[5]]
+    asyncio.run(scenario())
+
+
+def test_firefly_purchase_and_switch_back(tmp_path):
+    async def scenario():
+        async with fixture(tmp_path) as s:
+            s.gradient_config['role_ids']['firefly'] = 6
+            offer = await s.click('firefly')
+            assert offer.quote.role_id == 6 and offer.quote.price == 600
+            await s.click(view=offer)
+            assert s.member.roles == [s.roles[5], s.roles[6]]
+            await s.click('nebula')
+            assert s.member.roles == [s.roles[5], s.roles[3]]
+            assert await s.shop_db.get_user_balance(42) == 900
     asyncio.run(scenario())
 
 

@@ -7,16 +7,17 @@ import pytest
 from ruamel.yaml import YAML
 
 from bot.cogs.privateroom.cog import PrivateRoomCog
-from bot.cogs.privateroom.store import BANNER, application_emojis, gradient_settings
+from bot.cogs.privateroom.store import BANNER, FOUR_COLOR_BANNER, application_emojis, gradient_settings
 from bot.cogs.privateroom.views import PrivateRoomShopView
 from bot.utils.i18n import t
 
 
 COLORS = ('glacier', 'sunset', 'nebula')
+FOUR_COLORS = (*COLORS, 'firefly')
 ROOM_IDS = ['purchase_privateroom', 'advance_renewal_privateroom', 'restore_privateroom']
 
 
-def _cog(*, rooms=True, gradient=True):
+def _cog(*, rooms=True, gradient=True, colors=COLORS):
     conf = {'shop_enabled': rooms}
     if rooms:
         conf.update(points_cost=360, room_duration_days=28, voice_hours_threshold=90, booster_discount_hours=21,
@@ -24,8 +25,11 @@ def _cog(*, rooms=True, gradient=True):
     return SimpleNamespace(
         bot=SimpleNamespace(user=SimpleNamespace(avatar=None)),
         conf=conf,
-        gradient_config=dict(enabled=gradient, price=600, sponsor_price=500, sponsor_role_id=42, duration_days=31),
-        gradient_emojis={key: discord.PartialEmoji(name=key, id=100 + i) for i, key in enumerate(COLORS)},
+        gradient_config=gradient_settings({'gradient': {
+            'enabled': gradient, 'sponsor_role_id': 42,
+            'role_ids': {key: i for i, key in enumerate(reversed(colors), start=1)},
+        }}, {}),
+        gradient_emojis={key: discord.PartialEmoji(name=key, id=100 + i) for i, key in enumerate(colors)},
         gradient=SimpleNamespace(select=AsyncMock()),
         daily_reward=17,
         handle_purchase_request=AsyncMock(),
@@ -34,9 +38,10 @@ def _cog(*, rooms=True, gradient=True):
     )
 
 
-def test_combined_store_uses_two_persistent_rows_and_routes_all_six_buttons():
+@pytest.mark.parametrize(('keys', 'filename'), [(COLORS, 'gradient-roles.png'), (FOUR_COLORS, 'gradient-roles-4.png')])
+def test_combined_store_uses_two_persistent_rows_and_routes_all_buttons(keys, filename):
     async def scenario():
-        cog = _cog()
+        cog = _cog(colors=keys)
         cog.bot.user.avatar = SimpleNamespace(url='https://example.com/avatar.png')
         view = PrivateRoomShopView(cog, available_rooms=8, show_banner=True)
         assert view.is_persistent()
@@ -55,10 +60,12 @@ def test_combined_store_uses_two_persistent_rows_and_routes_all_six_buttons():
             t('privateroom.store.sponsor', discount=100),
             t('privateroom.store.choices'),
         ]
-        assert parts[3]['items'][0]['media']['url'] == 'attachment://gradient-roles.png'
+        item = parts[3]['items'][0]
+        assert item['media']['url'] == f'attachment://{filename}'
+        assert ('萤火' in item['description']) == ('firefly' in keys)
         colors = parts[4]['components']
-        assert [b['label'] for b in colors] == [t(f'privateroom.gradient.{key}') for key in COLORS]
-        assert [int(b['emoji']['id']) for b in colors] == [100, 101, 102]
+        assert [b['label'] for b in colors] == [t(f'privateroom.gradient.{key}') for key in keys]
+        assert [int(b['emoji']['id']) for b in colors] == list(range(100, 100 + len(keys)))
         assert t('privateroom.store.room') in parts[6]['content']
         assert t('privateroom.store.terms', price=360, days=28) in parts[6]['content']
         assert t('privateroom.store.availability', available=8, total=40) in parts[6]['content']
@@ -69,11 +76,11 @@ def test_combined_store_uses_two_persistent_rows_and_routes_all_six_buttons():
         assert [b['style'] for b in parts[9]['components']] == [1, 2, 3]
 
         buttons = [item for item in view.walk_children() if isinstance(item, discord.ui.Button)]
-        assert [b.custom_id for b in buttons] == [f'shop:gradient:{key}' for key in COLORS] + ROOM_IDS
+        assert [b.custom_id for b in buttons] == [f'shop:gradient:{key}' for key in keys] + ROOM_IDS
         interaction = object()
         for button in buttons:
             await button.callback(interaction)
-        assert cog.gradient.select.await_args_list == [call(interaction, key) for key in COLORS]
+        assert cog.gradient.select.await_args_list == [call(interaction, key) for key in keys]
         cog.handle_purchase_request.assert_awaited_once_with(interaction)
         cog.handle_advance_renewal_request.assert_awaited_once_with(interaction)
         cog.handle_restore_request.assert_awaited_once_with(interaction)
@@ -137,6 +144,19 @@ def test_gradient_configuration_defaults_and_invalid_role_guard():
     resolved = gradient_settings(conf, role)
     assert resolved['enabled'] and resolved['sponsor_role_id'] == 555
     assert (resolved['price'], resolved['sponsor_price'], resolved['duration_days']) == (600, 500, 31)
+    ids = conf['gradient']['role_ids']
+    ids['firefly'] = 0
+    assert gradient_settings(conf, role) == resolved
+    assert ids['firefly'] == 0
+    for bad_id in (False, None, '456', -1, 222, 555):
+        ids['firefly'] = bad_id
+        assert not gradient_settings(conf, role)['enabled']
+    ids['firefly'] = 456
+    assert tuple(gradient_settings(conf, role)['role_ids']) == FOUR_COLORS
+    ids['unknown'] = 999
+    assert not gradient_settings(conf, role)['enabled']
+    del ids['unknown']
+    del ids['firefly']
     conf['gradient']['sponsor_role_id'] = 444
     assert gradient_settings(conf, role)['sponsor_role_id'] == 444
     conf['gradient']['sponsor_role_id'] = 111
@@ -163,25 +183,44 @@ def test_app_emojis_reused_and_failure_does_not_duplicate_uploads():
     asyncio.run(scenario())
 
 
-def test_banner_sent_and_refreshed_in_place_then_removed_on_disable():
+def test_on_ready_adds_only_missing_firefly_emoji_before_refresh():
     async def scenario():
         cog = object.__new__(PrivateRoomCog)
-        vars(cog).update(vars(_cog()))
+        vars(cog).update(vars(_cog(colors=FOUR_COLORS)))
+        existing = [discord.PartialEmoji(name=f'shop_{key}', id=i) for i, key in enumerate(COLORS, start=1)]
+        firefly = discord.PartialEmoji(name='shop_firefly', id=4)
+        cog.bot.fetch_application_emojis = AsyncMock(return_value=existing)
+        cog.bot.create_application_emoji = AsyncMock(return_value=firefly)
+        cog.update_shop_messages = AsyncMock()
+        await cog.on_ready()
+        cog.bot.create_application_emoji.assert_awaited_once_with(
+            name='shop_firefly', image=(BANNER.parent / 'firefly-icon.png').read_bytes(),
+        )
+        assert cog.gradient_emojis['firefly'] == firefly
+        cog.update_shop_messages.assert_awaited_once()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(('keys', 'banner'), [(COLORS, BANNER), (FOUR_COLORS, FOUR_COLOR_BANNER)])
+def test_banner_sent_and_refreshed_in_place_then_removed_on_disable(keys, banner):
+    async def scenario():
+        cog = object.__new__(PrivateRoomCog)
+        vars(cog).update(vars(_cog(colors=keys)))
         channel = SimpleNamespace(send=AsyncMock())
         edited = []
 
         async def edit(**kwargs):
             attachments = kwargs['attachments']
             if attachments:
-                assert attachments[0].fp.read() == BANNER.read_bytes()
+                assert attachments[0].fp.read() == banner.read_bytes()
             edited.append(kwargs)
 
         message = SimpleNamespace(edit=edit)
         await cog._publish_store(channel, 9)
-        assert channel.send.await_args.kwargs['file'].filename == BANNER.name
+        assert channel.send.await_args.kwargs['file'].filename == banner.name
         await cog._publish_store(channel, 8, message)
         assert edited[0]['view'].available_rooms == 8
-        assert edited[0]['attachments'][0].filename == BANNER.name
+        assert edited[0]['attachments'][0].filename == banner.name
         cog.gradient_config = {'enabled': False}
         await cog._publish_store(channel, 7, message)
         assert edited[1]['attachments'] == []

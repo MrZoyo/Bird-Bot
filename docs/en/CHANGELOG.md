@@ -7,6 +7,12 @@
 
 This file preserves the release notes that previously lived at the bottom of `README.md`. Entries describe the code at the time of each release; current runtime behavior is documented in [FEATURES.md](FEATURES.md).
 
+## 2.1.1 — 2026-12-12
+
+- Add Firefly (`#C1FA70` → `#35E887`) to the gradient name pass. Current pass holders can switch for free without changing the expiry date.
+- Set `gradient.role_ids.firefly` to show a 2×2 banner and four color buttons in one row on the existing shop message. The scene, role icon and banner ship with this release. Omit the key or set it to `0` to keep the three-color layout.
+- Upgrading from 2.1.0 requires no new dependencies or database migrations.
+
 ## 2.1.0 — 2026-12-12
 
 ### Points shop

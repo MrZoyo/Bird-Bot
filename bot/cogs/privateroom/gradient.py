@@ -11,6 +11,8 @@ import discord
 from bot.utils import fmt_guild, fmt_role, fmt_user, t
 from bot.utils.gradient_db import GradientDatabase
 
+from .store import valid_role_ids
+
 
 @dataclass(frozen=True)
 class Quote:
@@ -88,8 +90,7 @@ class GradientService:
 
         ids = conf['role_ids']
         sponsor = conf.get('sponsor_role_id')
-        if (set(ids) != {'glacier', 'sunset', 'nebula'} or len(set(ids.values())) != 3
-                or sponsor in ids.values() or (key is not None and key not in ids)):
+        if not valid_role_ids(ids, sponsor) or (key is not None and key not in ids):
             return t('privateroom.gradient.unavailable'), None
         roles = {color: guild.get_role(rid) for color, rid in ids.items()}
         uid = interaction.user.id

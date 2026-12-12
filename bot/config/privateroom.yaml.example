@@ -22,7 +22,7 @@ renewal_extend_days: 31
 # 商店按部署单独设置。shop_enabled 只控制私人房间出售、续费和恢复，已有房间仍按期清理。
 shop_enabled: true
 gradient:
-  # 仅在本服创建并填好三个纯装饰身份组后启用。关闭后已发月卡仍会到期回收。
+  # 仅在本服创建并填好前三个纯装饰身份组后启用。关闭后已发月卡仍会到期回收。
   enabled: false
   # 以下为首次开通或续费的天数、普通积分价和赞助积分价，不使用房间语音折扣。
   duration_days: 31
@@ -35,3 +35,5 @@ gradient:
     glacier: 0
     sunset: 0
     nebula: 0
+    # 可选的萤火身份组 ID。填入后显示四款和 2×2 横幅，省略或填 0 保留原三款。
+    firefly: 0
