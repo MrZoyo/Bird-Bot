@@ -51,10 +51,11 @@ def test_privateroom_config_shop_and_room_state_round_trip(tmp_path):
         updated_room = await db.extend_room_validity(555, extended_until)
         assert updated_room["room_id"] == 555
         assert updated_room["end_date"] == extended_until
-        await db.update_renewal_reminder_flag(555, False)
-        assert await db.get_rooms_eligible_for_renewal(threshold_days=10) == []
+        await db.update_renewal_reminder_flag(555, True, expected_end=end_date)
+        next_term = await db.get_rooms_eligible_for_renewal(threshold_days=31)
+        assert [room["end_date"] for room in next_term] == [extended_until]
 
-        await db.mark_room_inactive(555)
+        await db.deactivate_room(555)
         assert await db.get_active_room_by_user(777) is None
 
         inactive_room = await db.get_inactive_valid_room(777)

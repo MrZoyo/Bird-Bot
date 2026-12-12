@@ -197,9 +197,9 @@ privateroom:
   privateroom_list:
     description: "列出所有活跃的私人房间（仅管理员）"
   privateroom_ban:
-    description: "禁止用户使用私人房间系统（仅管理员）"
+    description: "撤销用户当前的私人房间及剩余使用期（仅管理员）"
     params:
-      user: "要禁止的用户"
+      user: "要撤销私人房间的房主"
 
 role:
   create_role_pickup:

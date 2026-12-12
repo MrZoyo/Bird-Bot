@@ -12,6 +12,7 @@ from bot.cogs.create_invitation.cog import (
     find_teamup_keyword_matches,
     is_single_person_waiting,
 )
+from bot.utils.i18n import t
 
 
 class FakeMessage:
@@ -48,9 +49,8 @@ def test_single_person_waiting_requires_a_basic_teamup_match():
         matches = find_teamup_keyword_matches(content)
         assert is_single_person_waiting(content, matches) is expected
 
-    assert find_teamup_keyword_matches("稍微一等") == []
-    assert find_teamup_keyword_matches("1等") == []
-    assert find_teamup_keyword_matches("一q") == []
+    for incomplete in ("稍微一等", "1等", "一q"):
+        assert find_teamup_keyword_matches(incomplete) == []
 
 
 def _cog(monkeypatch):
@@ -84,13 +84,13 @@ def _check_prompt(payload, *, solo, thumbnail):
             assert body["accessory"]["media"]["url"] == thumbnail
             body, = body["components"]
         assert body["type"] == 10
-        assert body["content"].splitlines() == (
-            ["### 🐣 一个人也能发车！", "<@123> 先开个公共语音房吧。发个邀请队友就能点进来找你啦。"]
-            if solo else
-            ["### 🐣 先开个房，再喊队友！", "<@123> 这里不允许私拉哦。先加入语音房，让队友能直接找到你。"]
+        title, description = (
+            (t("invitation.single_person_waiting_title"), t("invitation.single_person_waiting_response", mention="<@123>"))
+            if solo else (t("invitation.illegal_team_title"), t("invitation.illegal_team_response", mention="<@123>"))
         )
+        assert body["content"] == f"### {title}\n{description}"
         button, = row["components"]
-        assert button["label"] == "⚡ 创建公共房间！"
+        assert button["label"] == t("invitation.default_create_room_button")
         assert button["style"] == discord.ButtonStyle.link.value
         assert button["url"] == "https://discord.com/channels/789/321"
 

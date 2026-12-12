@@ -1,0 +1,3 @@
+sync_complete: 已同步 {count} 条全局命令。
+sync_incomplete: 请先检查主配置和模块加载情况。已保留 Discord 上次同步的命令。
+sync_failed: 命令同步失败，请检查日志后重试。

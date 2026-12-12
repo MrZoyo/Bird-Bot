@@ -1,5 +1,4 @@
 # bot/utils/check_status_db.py
-import aiosqlite
 from typing import List, Tuple
 
 from .db_connect import connect_database

@@ -58,36 +58,20 @@ def _translate(mapping):
 class FakeResponse:
     def __init__(self, events):
         self.events = events
-        self.messages = []
-        self.deferred = []
 
     async def defer(self, *, ephemeral=False, **kwargs):
         self.events.append(("defer", ephemeral))
-        self.deferred.append({"ephemeral": ephemeral, **kwargs})
 
     async def send_message(self, content=None, *, ephemeral=False, **kwargs):
         self.events.append(("response", content))
-        self.messages.append({
-            "content": content,
-            "ephemeral": ephemeral,
-            **kwargs,
-        })
 
 
 class FakeFollowup:
     def __init__(self, events):
         self.events = events
-        self.messages = []
 
     async def send(self, content=None, *, embed=None, view=None, ephemeral=False, **kwargs):
         self.events.append(("followup", content or (embed.title if embed else None)))
-        self.messages.append({
-            "content": content,
-            "embed": embed,
-            "view": view,
-            "ephemeral": ephemeral,
-            **kwargs,
-        })
 
 
 class FakeInteraction:
@@ -101,15 +85,9 @@ class FakeInteraction:
 class FakeEditableMessage:
     def __init__(self, events):
         self.events = events
-        self.edits = []
 
     async def edit(self, *, embed=None, view=None, **kwargs):
-        self.events.append(("message_edit", embed.title if embed else None, type(view).__name__))
-        self.edits.append({
-            "embed": embed,
-            "view": view,
-            **kwargs,
-        })
+        self.events.append(("message_edit", embed.title))
 
 
 @dataclass
@@ -146,6 +124,10 @@ def test_welcome_dm_builds_embed_and_member_count_view(monkeypatch):
             get_channel=lambda channel_id: rules_channel if channel_id == 777 else None,
         )
         sent_messages = []
+
+        async def send(**kwargs):
+            sent_messages.append(kwargs)
+
         member = SimpleNamespace(
             id=123,
             display_name="User",
@@ -153,13 +135,8 @@ def test_welcome_dm_builds_embed_and_member_count_view(monkeypatch):
             mention="<@123>",
             display_avatar=SimpleNamespace(url="https://example.com/avatar.png"),
             guild=guild,
-            send=lambda **kwargs: sent_messages.append(kwargs),
+            send=send,
         )
-
-        async def send(**kwargs):
-            sent_messages.append(kwargs)
-
-        member.send = send
 
         await cog.send_welcome_dm(member)
 
@@ -207,15 +184,7 @@ def test_spymode_join_buttons_then_random_button_send_spy_dms(monkeypatch):
             view.children[2],
         )
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "defer",
-            "message_edit",
-            "defer",
-            "message_edit",
-            "defer",
-            "message_edit",
-        ]
+        assert [event[0] for event in events] == ["defer", "message_edit"] * 3
         assert view.blue_team == [command_user]
         assert view.red_team == [red_user]
         assert view.spies == [command_user, red_user]
@@ -241,11 +210,8 @@ def test_dnd_roll_command_returns_deterministic_result_table(monkeypatch):
 
         await DnDCog.dnd_roll.callback(cog, interaction, "2d6+1", 1)
 
-        assert events == [
-            ("response", interaction.response.messages[0]["content"]),
-        ]
-        content = interaction.response.messages[0]["content"]
-        assert "**Results**" in content
-        assert "|    6 |+2d6:2+3=5,+1," in content
+        (action, content), = events
+        assert action == "response"
+        assert "1|6|+2d6:2+3=5,+1" in content.replace(" ", "")
 
     asyncio.run(scenario())

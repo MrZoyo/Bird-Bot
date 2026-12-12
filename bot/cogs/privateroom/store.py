@@ -6,14 +6,13 @@ from pathlib import Path
 
 import discord
 
-from bot.utils.paths import project_path
+from bot.utils.paths import image_path
 
 
 COLORS = ('glacier', 'sunset', 'nebula')
 FOUR_COLORS = (*COLORS, 'firefly')
-ART = project_path('resources', 'images', 'shop')
-BANNER = ART / 'gradient-roles.png'
-FOUR_COLOR_BANNER = ART / 'gradient-roles-4.png'
+BANNER = image_path('shop', 'gradient-roles.png')
+FOUR_COLOR_BANNER = image_path('shop', 'gradient-roles-4.png')
 
 
 def gradient_banner(gradient: dict) -> Path:
@@ -62,7 +61,7 @@ async def application_emojis(bot: discord.Client, colors: Iterable[str] = COLORS
         name = f'shop_{key}'
         try:
             result[key] = existing.get(name) or await bot.create_application_emoji(
-                name=name, image=(ART / f'{key}-icon.png').read_bytes(),
+                name=name, image=image_path('shop', f'{key}-icon.png').read_bytes(),
             )
         except (OSError, discord.DiscordException):
             logging.warning("Could not create store emoji %s, using text label", name, exc_info=True)

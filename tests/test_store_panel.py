@@ -17,6 +17,13 @@ FOUR_COLORS = (*COLORS, 'firefly')
 ROOM_IDS = ['purchase_privateroom', 'advance_renewal_privateroom', 'restore_privateroom']
 
 
+def _gradient_lines(price, discount=None):
+    lines = ['### ' + t('privateroom.store.gradient'), t('privateroom.store.terms', price=price, days=31)]
+    if discount is not None:
+        lines.append(t('privateroom.store.sponsor', discount=discount))
+    return [*lines, t('privateroom.store.choices')]
+
+
 def _cog(*, rooms=True, gradient=True, colors=COLORS):
     conf = {'shop_enabled': rooms}
     if rooms:
@@ -54,15 +61,11 @@ def test_combined_store_uses_two_persistent_rows_and_routes_all_buttons(keys, fi
         assert header.splitlines() == [
             '## ' + t('privateroom.store.title'), t('privateroom.store.checkin', reward=17),
         ]
-        assert parts[2]['content'].splitlines() == [
-            '### ' + t('privateroom.store.gradient'),
-            t('privateroom.store.terms', price=600, days=31),
-            t('privateroom.store.sponsor', discount=100),
-            t('privateroom.store.choices'),
-        ]
+        assert parts[2]['content'].splitlines() == _gradient_lines(600, discount=100)
         item = parts[3]['items'][0]
         assert item['media']['url'] == f'attachment://{filename}'
-        assert ('萤火' in item['description']) == ('firefly' in keys)
+        banner_key = 'privateroom.store.banner_four' if 'firefly' in keys else 'privateroom.store.banner'
+        assert item['description'] == t(banner_key)
         colors = parts[4]['components']
         assert [b['label'] for b in colors] == [t(f'privateroom.gradient.{key}') for key in keys]
         assert [int(b['emoji']['id']) for b in colors] == list(range(100, 100 + len(keys)))
@@ -110,7 +113,7 @@ def test_gradient_store_without_banner_or_emojis_has_clickable_text_labels():
     parts = view.to_components()[0]['components']
     assert [p['type'] for p in parts] == [10, 14, 10, 1]
     assert parts[0]['content'] == '## ' + t('privateroom.store.title')
-    assert len(parts[2]['content'].splitlines()) == 3
+    assert parts[2]['content'].splitlines() == _gradient_lines(600)
     assert all(b['label'] and not b.get('emoji') for b in parts[-1]['components'])
 
 
@@ -118,10 +121,10 @@ def test_sponsor_savings_follow_configured_prices():
     cog = _cog()
     cog.gradient_config.update(price=750, sponsor_price=525)
     text = PrivateRoomShopView(cog).to_components()[0]['components'][2]['content']
-    assert t('privateroom.store.sponsor', discount=225) in text.splitlines()
+    assert text.splitlines() == _gradient_lines(750, discount=225)
     cog.gradient_config['sponsor_price'] = 750
     text = PrivateRoomShopView(cog).to_components()[0]['components'][2]['content']
-    assert len(text.splitlines()) == 3
+    assert text.splitlines() == _gradient_lines(750)
 
 
 def test_full_room_store_keeps_renewal_and_omits_zero_bonus():

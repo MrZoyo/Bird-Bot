@@ -1,7 +1,9 @@
 import asyncio
+import re
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import discord
 import pytest
@@ -17,6 +19,7 @@ from bot.utils.invite_guard_db import InviteGuardDatabaseManager
 from bot.utils.shop_db import ShopDatabaseManager
 from bot.utils.invite_monthly_db import InviteMonthlyDatabaseManager
 from bot.utils.db_connect import connect_database
+from bot.utils.i18n import t
 from bot.cogs.invite_guard.monthly import settle_months
 
 
@@ -191,7 +194,10 @@ class FakeShopDB:
     async def initialize_database(self):
         return None
 
-    async def update_user_balance_with_record(self, user_id, amount, operation_type, operator_id, note=None):
+    async def update_user_balance_with_record(
+        self, user_id, amount, operation_type, operator_id, note=None, *, idempotency_key,
+    ):
+        assert idempotency_key
         self.transactions.append(
             {
                 "user_id": user_id,
@@ -264,6 +270,7 @@ async def _build_leaderboard_cog(tmp_path, guild, settings=None):
     cog._invite_cache_lock = asyncio.Lock()
     cog._pending_joins = []
     cog._settle_task = None
+    cog._unloading = False
     cog._runtime_leaderboard_channel_id = cog.leaderboard_settings.channel_id
     cog._runtime_leaderboard_message_id = cog.leaderboard_settings.message_id
     cog._load_leaderboard_settings = lambda: cog.leaderboard_settings
@@ -288,54 +295,26 @@ def _http_exception():
     return discord.HTTPException(response, "boom")
 
 
-def test_invite_guard_uses_main_guild_and_ignores_legacy_guild_overrides(monkeypatch):
+@pytest.mark.parametrize("options, points", [
+    ({}, 60),
+    ({"guild_id": 222, "leaderboard_guild_id": 333, "reward_points_per_invite": 75}, 75),
+])
+def test_invite_guard_uses_main_guild_and_configured_reward(monkeypatch, options, points):
     configs = {
         "main": {"guild_id": 111},
-        "invite_guard": {
-            "guild_id": 222,
-            "leaderboard_guild_id": 333,
-            "leaderboard_channel_id": 444,
-            "reward_points_per_invite": 75,
-        },
+        "invite_guard": {"leaderboard_channel_id": 444, **options},
     }
-
-    def fake_get_config(name, silent=False):
-        return configs.get(name, {})
-
-    monkeypatch.setattr(invite_guard_cog.config, "get_config", fake_get_config)
+    monkeypatch.setattr(invite_guard_cog.config, "get_config", lambda name, silent=False: configs[name])
     monkeypatch.setenv("INVITE_LEADERBOARD_GUILD_ID", "555")
     monkeypatch.setenv("INVITE_CLEANER_GUILD_ID", "666")
 
     cog = object.__new__(InviteGuardCog)
-    cleaner_settings = InviteGuardCog._load_settings(cog)
-    leaderboard_settings = InviteGuardCog._load_leaderboard_settings(cog)
-
-    assert cleaner_settings.guild_id == 111
-    assert leaderboard_settings.guild_id == 111
-    assert leaderboard_settings.channel_id == 444
-    assert leaderboard_settings.top_n == 15
-    assert leaderboard_settings.reward_points_per_invite == 75
-
-
-def test_invite_guard_uses_main_guild(monkeypatch):
-    configs = {
-        "main": {"guild_id": 111},
-        "invite_guard": {"leaderboard_channel_id": 444},
-    }
-
-    def fake_get_config(name, silent=False):
-        return configs.get(name, {})
-
-    monkeypatch.setattr(invite_guard_cog.config, "get_config", fake_get_config)
-
-    cog = object.__new__(InviteGuardCog)
-    cleaner_settings = InviteGuardCog._load_settings(cog)
-    leaderboard_settings = InviteGuardCog._load_leaderboard_settings(cog)
-
-    assert cleaner_settings.guild_id == 111
-    assert leaderboard_settings.guild_id == 111
-    assert leaderboard_settings.channel_id == 444
-    assert leaderboard_settings.reward_points_per_invite == 60
+    assert cog._load_settings().guild_id == 111
+    leaderboard = cog._load_leaderboard_settings()
+    assert leaderboard.guild_id == 111
+    assert leaderboard.channel_id == 444
+    assert leaderboard.top_n == 15
+    assert leaderboard.reward_points_per_invite == points
 
 
 def test_run_cleanup_deletes_only_expired_non_whitelisted_invites():
@@ -406,7 +385,7 @@ def test_single_delete_failure_does_not_stop_remaining_invites():
 
 def test_admin_channel_access_whitelists_invite_creator(monkeypatch):
     async def scenario():
-        monkeypatch.setitem(invite_guard_cog.config.get_config('main'), 'admin_channel_id', 999)
+        monkeypatch.setattr(invite_guard_cog.config, "get_config", lambda name: {"admin_channel_id": 999})
         creator = SimpleNamespace(id=42, display_name="Admin", name="admin")
         member = SimpleNamespace(
             id=42,
@@ -436,18 +415,16 @@ def test_admin_channel_access_whitelists_invite_creator(monkeypatch):
 
 def test_member_join_attributes_single_invite_delta_and_locks_rejoins(tmp_path):
     async def scenario():
-        inviter = SimpleNamespace(id=100, display_name="Inviter", name="inviter")
         guild = FakeGuild([])
         member = SimpleNamespace(id=200, display_name="Newbie", name="newbie", guild=guild)
         cog = await _build_leaderboard_cog(tmp_path, guild)
 
-        cog.invite_cache = {
-            "abc": InviteSnapshot(code="abc", uses=0, inviter_id=100, ignored=False),
-        }
-        guild._invites = [
-            FakeInvite("abc", NOW, inviter=inviter, uses=1, guild=guild),
-        ]
+        # A periodic refresh can discover a code whose creation event was missed.
+        invite = FakeInvite("abc", NOW, inviter=FakeUser(100), guild=guild)
+        guild._invites = [invite]
+        await cog.sync_invite_links(source="scheduled")
 
+        invite.uses += 1
         await _join_and_settle(cog, member)
 
         joined = await cog.db.get_user(123, 200)
@@ -467,9 +444,7 @@ def test_member_join_attributes_single_invite_delta_and_locks_rejoins(tmp_path):
             }
         ]
 
-        guild._invites = [
-            FakeInvite("abc", NOW, inviter=inviter, uses=2, guild=guild),
-        ]
+        invite.uses += 1
         await _join_and_settle(cog, member)
 
         joined_again = await cog.db.get_user(123, 200)
@@ -477,37 +452,81 @@ def test_member_join_attributes_single_invite_delta_and_locks_rejoins(tmp_path):
         assert joined_again["join_count"] == 2
         assert inviter_again["invited_count"] == 1
         assert len(cog.shop_db.transactions) == 1
+        # A rejoin must consume its own use before the next new member arrives.
+        invite.uses += 1
+        await _join_and_settle(cog, SimpleNamespace(id=201, guild=guild))
+        assert (await cog.db.get_user(123, 201))["invited_by_user_id"] == 100
+        assert len(cog.shop_db.transactions) == 2
 
     asyncio.run(scenario())
 
 
-def test_invite_reward_updates_shop_balance_and_transaction_history(tmp_path):
+@pytest.mark.parametrize("pooled", [False, True], ids=["direct", "pooled"])
+def test_invite_rewards_recover_once_across_shop_and_ack_failures(tmp_path, pooled):
     async def scenario():
-        inviter = SimpleNamespace(id=100, display_name="Inviter", name="inviter")
         guild = FakeGuild([])
-        member = SimpleNamespace(id=200, display_name="Newbie", name="newbie", guild=guild)
-        cog = await _build_leaderboard_cog(tmp_path, guild)
-        cog.shop_db = ShopDatabaseManager(str(tmp_path / "invite_guard.db"))
-        await cog.shop_db.initialize_database()
+        inviter = FakeUser(100)
+        codes = [("abc", inviter)]
+        if pooled:
+            codes.extend([("second", inviter), ("other", FakeUser(101))])
+        guild._invites = [FakeInvite(code, NOW, inviter=user, guild=guild) for code, user in codes]
+        points = 120 if pooled else 60
 
-        cog.invite_cache = {
-            "abc": InviteSnapshot(code="abc", uses=0, inviter_id=100, ignored=False),
-        }
-        guild._invites = [
-            FakeInvite("abc", NOW, inviter=inviter, uses=1, guild=guild),
-        ]
+        async def open_cog(rate):
+            settings = _leaderboard_settings(channel_id=555, message_id=777, reward_points_per_invite=rate)
+            cog = await _build_leaderboard_cog(tmp_path, guild, settings)
+            cog.bot.users = {user.id: user for _, user in codes}
+            cog.bot.channels[555] = FakeChannel(555, guild)
+            cog.bot.channels[555].messages[777] = FakeMessage(777)
+            cog.shop_db = ShopDatabaseManager(cog.db.db_path)
+            await cog.shop_db.initialize_database()
+            return cog
 
+        cog = await open_cog(60)
         try:
-            await _join_and_settle(cog, member)
+            cog._invite_cache_initialized = False
+            await cog.initialize_invite_cache(source="startup")
+            await cog.shop_db._execute_write("""
+                CREATE TRIGGER reject_payment BEFORE INSERT ON shop_transactions WHEN NEW.user_id=100
+                BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END
+            """)
+            for index, invite in enumerate(guild._invites):
+                invite.uses = 1
+                await _enqueue_join(cog, SimpleNamespace(id=200 + index, guild=guild))
+            await cog._settle_pending_joins()
+            assert await cog.shop_db.get_user_balance(100) == 0
+            assert [(r.inviter_id, r.points) for r in await cog.db.pending_rewards(123)] == [(100, points)]
+            if pooled:
+                assert await cog.shop_db.get_user_balance(101) == 60
 
-            assert await cog.shop_db.get_user_balance(100) == 60
-            history = await cog.shop_db.get_transaction_history(100)
-            assert history[0][2] == "invite_reward"
-            assert history[0][3] == 60
-            assert history[0][5] == 9999
-            assert history[0][6] == "Invite reward: 200 via abc"
+            # Next tick credits the wallet, but the process fails to acknowledge it.
+            await cog.shop_db._execute_write("DROP TRIGGER reject_payment")
+            await cog.shop_db._execute_write("""
+                CREATE TRIGGER reject_ack BEFORE DELETE ON invite_pending_rewards
+                BEGIN SELECT RAISE(ABORT, 'ack unavailable'); END
+            """)
+            await cog.invite_leaderboard_task.coro(cog)
+            assert await cog.shop_db.get_user_balance(100) == points
+            assert inviter.sent == []
+            await cog.shop_db._execute_write("DROP TRIGGER reject_ack")
+            await cog.shop_db.close()
+
+            cog = await open_cog(0)  # A changed reward setting only applies to new joins.
+            await asyncio.gather(*(cog.invite_leaderboard_task.coro(cog) for _ in range(2)))
+            assert await cog.db.pending_rewards(123) == []
+            assert await cog.shop_db.get_user_balance(100) == points
+            transaction, = await cog.shop_db.get_transaction_history(100)
+            assert (transaction[2], transaction[3], transaction[5]) == ("invite_reward", points, 9999)
+            assert len(inviter.sent) == 1
+            if pooled:
+                assert (await cog.db.get_user(123, 100))["pooled_count"] == 2
+                assert await cog.shop_db.get_transaction_count(101) == 1
+            else:
+                assert transaction[6] == "Invite reward: 200 via abc"
         finally:
             await cog.shop_db.close()
+            for user in cog.bot.users.values():
+                _close_sent_files(user)
 
     asyncio.run(scenario())
 
@@ -796,10 +815,7 @@ def test_pooled_join_rolled_back_when_batch_member_already_locked(tmp_path):
         ]
 
         await _enqueue_join(cog, member_a)
-        # member_b is already locked, so record_member_join's early-return in
-        # on_member_join keeps it out of the pending queue; enqueue it directly
-        # to exercise the readback rollback inside pool_attribute_members.
-        cog._pending_joins.append(member_b)
+        await _enqueue_join(cog, member_b)
         await cog._settle_pending_joins()
 
         record_a = await cog.db.get_user(123, 350)
@@ -857,127 +873,51 @@ def _close_sent_files(user):
             file.close()
 
 
-def test_reward_notification_dm_sent_with_panel_and_image(tmp_path):
+def _check_reward_dm(user, expected_body):
+    sent, = user.sent
+    kwargs = sent["kwargs"]
+    assert kwargs["file"].filename == "invite_reward.png"
+    container, row = kwargs["view"].to_components()
+    assert (container["type"], row["type"]) == (17, 1)
+    assert container["accent_color"] == 0x7C3AED
+    items = container["components"]
+    assert [item["type"] for item in items] == [10, 14, 12, 14, 10]
+    assert items[0]["content"] == f"### {t('invite_guard.notification.title')}\n{expected_body}"
+    assert items[2]["items"][0]["media"]["url"] == "attachment://invite_reward.png"
+    assert items[4]["content"] == "-# " + t("invite_guard.notification.footer", count=1)
+    button, = row["components"]
+    assert button["type"] == 2 and button["style"] == discord.ButtonStyle.link.value
+    assert button["url"] == "https://discord.com/channels/123/555/777"
+    assert button["label"] == t("invite_guard.notification.leaderboard_button")
+
+
+@pytest.mark.parametrize("options, points, notify", [
+    pytest.param({}, 60, True, id="active-panel"),
+    pytest.param({"message_id": None}, 60, False, id="missing-panel"),
+    pytest.param({"reward_notification_enabled": False}, 60, False, id="dm-disabled"),
+    pytest.param({"reward_points_per_invite": 0}, 0, False, id="zero-points"),
+])
+def test_invitation_reward_and_notification_settings(tmp_path, options, points, notify):
     async def scenario():
-        inviter = SimpleNamespace(id=100, display_name="Inviter", name="inviter")
         guild = FakeGuild([])
         member = SimpleNamespace(id=200, display_name="Newbie", name="newbie", guild=guild)
-        cog = await _build_leaderboard_cog(
-            tmp_path,
-            guild,
-            _leaderboard_settings(channel_id=555, message_id=777),
-        )
-        inviter_user = FakeUser(100, name="inviter")
-        cog.bot.users[100] = inviter_user
-
-        cog.invite_cache = {
-            "abc": InviteSnapshot(code="abc", uses=0, inviter_id=100, ignored=False),
-        }
-        guild._invites = [
-            FakeInvite("abc", NOW, inviter=inviter, uses=1, guild=guild),
-        ]
-
+        settings = _leaderboard_settings(**{"channel_id": 555, "message_id": 777, **options})
+        cog = await _build_leaderboard_cog(tmp_path, guild, settings)
+        inviter = FakeUser(100, name="inviter")
+        cog.bot.users[100] = inviter
+        cog.invite_cache = {"abc": InviteSnapshot(code="abc", uses=0, inviter_id=100, ignored=False)}
+        guild._invites = [FakeInvite("abc", NOW, inviter=inviter, uses=1, guild=guild)]
         try:
             await _join_and_settle(cog, member)
-
-            assert len(inviter_user.sent) == 1
-            kwargs = inviter_user.sent[0]["kwargs"]
-
-            file = kwargs["file"]
-            assert isinstance(file, discord.File)
-            assert file.filename == "invite_reward.png"
-
-            view = kwargs["view"]
-            components = view.to_components()
-            assert [component["type"] for component in components] == [17, 1]
-
-            container = components[0]
-            assert container["accent_color"] == 0x7C3AED
-            assert [component["type"] for component in container["components"]] == [10, 14, 12, 14, 10]
-            text = container["components"][0]
-            assert text["type"] == 10
-            assert "你的邀请奖励已到账" in text["content"]
-            assert "<@200>" in text["content"]
-            assert "60" in text["content"]
-            assert "Test Guild" in text["content"]
-            assert "获得了 60 积分奖励" in text["content"]
-
-            gallery = container["components"][2]
-            assert gallery["type"] == 12
-            assert gallery["items"][0]["media"]["url"] == "attachment://invite_reward.png"
-
-            footer = container["components"][4]
-            assert footer["content"] == "-# 你已经邀请了 1 人，感谢你为服务器做出的贡献"
-
-            action_row = components[1]
-            button = action_row["components"][0]
-            assert button["type"] == 2
-            assert button["style"] == discord.ButtonStyle.link.value
-            assert button["url"] == "https://discord.com/channels/123/555/777"
-            assert button["label"] == "查看排行榜"
+            joined = await cog.db.get_user(123, 200)
+            assert joined["attribution_status"] == "attributed"
+            assert [tx["amount"] for tx in cog.shop_db.transactions] == ([points] if points else [])
+            if notify:
+                _check_reward_dm(inviter, t("invite_guard.notification.body", member="<@200>", guild=guild.name, points=points))
+            else:
+                assert inviter.sent == []
         finally:
-            _close_sent_files(inviter_user)
-
-    asyncio.run(scenario())
-
-
-def test_reward_notification_skipped_without_valid_panel(tmp_path):
-    async def scenario():
-        inviter = SimpleNamespace(id=100, display_name="Inviter", name="inviter")
-        guild = FakeGuild([])
-        member = SimpleNamespace(id=200, display_name="Newbie", name="newbie", guild=guild)
-        # channel_id set but message_id missing -> panel invalid, no DM.
-        cog = await _build_leaderboard_cog(
-            tmp_path,
-            guild,
-            _leaderboard_settings(channel_id=555, message_id=None),
-        )
-        inviter_user = FakeUser(100, name="inviter")
-        cog.bot.users[100] = inviter_user
-
-        cog.invite_cache = {
-            "abc": InviteSnapshot(code="abc", uses=0, inviter_id=100, ignored=False),
-        }
-        guild._invites = [
-            FakeInvite("abc", NOW, inviter=inviter, uses=1, guild=guild),
-        ]
-
-        await _join_and_settle(cog, member)
-
-        assert inviter_user.sent == []
-        joined = await cog.db.get_user(123, 200)
-        assert joined["attribution_status"] == "attributed"
-        assert len(cog.shop_db.transactions) == 1
-
-    asyncio.run(scenario())
-
-
-def test_reward_notification_disabled_by_config(tmp_path):
-    async def scenario():
-        inviter = SimpleNamespace(id=100, display_name="Inviter", name="inviter")
-        guild = FakeGuild([])
-        member = SimpleNamespace(id=200, display_name="Newbie", name="newbie", guild=guild)
-        cog = await _build_leaderboard_cog(
-            tmp_path,
-            guild,
-            _leaderboard_settings(channel_id=555, message_id=777, reward_notification_enabled=False),
-        )
-        inviter_user = FakeUser(100, name="inviter")
-        cog.bot.users[100] = inviter_user
-
-        cog.invite_cache = {
-            "abc": InviteSnapshot(code="abc", uses=0, inviter_id=100, ignored=False),
-        }
-        guild._invites = [
-            FakeInvite("abc", NOW, inviter=inviter, uses=1, guild=guild),
-        ]
-
-        await _join_and_settle(cog, member)
-
-        assert inviter_user.sent == []
-        joined = await cog.db.get_user(123, 200)
-        assert joined["attribution_status"] == "attributed"
-        assert len(cog.shop_db.transactions) == 1
+            _close_sent_files(inviter)
 
     asyncio.run(scenario())
 
@@ -1014,21 +954,7 @@ def test_reward_notification_pooled_sends_body_pooled_to_each_inviter(tmp_path):
             await cog._settle_pending_joins()
 
             for user in (user_a, user_b):
-                assert len(user.sent) == 1
-                view = user.sent[0]["kwargs"]["view"]
-                components = view.to_components()
-                assert [component["type"] for component in components] == [17, 1]
-                assert [component["type"] for component in components[0]["components"]] == [10, 14, 12, 14, 10]
-                text = components[0]["components"][0]["content"]
-                assert "你的邀请奖励已到账" in text
-                assert "你成功邀请 1 位新成员" in text
-                assert "Test Guild" in text
-                assert "获得了 60 积分奖励" in text
-                assert components[0]["components"][4]["content"] == (
-                    "-# 你已经邀请了 1 人，感谢你为服务器做出的贡献"
-                )
-                button = components[1]["components"][0]
-                assert button["url"] == "https://discord.com/channels/123/555/777"
+                _check_reward_dm(user, t("invite_guard.notification.body_pooled", count=1, guild=guild.name, points=60))
         finally:
             _close_sent_files(user_a)
             _close_sent_files(user_b)
@@ -1067,36 +993,6 @@ def test_reward_notification_forbidden_does_not_affect_attribution_or_points(tmp
         assert joined["attribution_status"] == "attributed"
         assert inviter_record["invited_count"] == 1
         assert len(cog.shop_db.transactions) == 1
-
-    asyncio.run(scenario())
-
-
-def test_reward_notification_not_sent_when_points_disabled(tmp_path):
-    async def scenario():
-        inviter = SimpleNamespace(id=100, display_name="Inviter", name="inviter")
-        guild = FakeGuild([])
-        member = SimpleNamespace(id=200, display_name="Newbie", name="newbie", guild=guild)
-        cog = await _build_leaderboard_cog(
-            tmp_path,
-            guild,
-            _leaderboard_settings(channel_id=555, message_id=777, reward_points_per_invite=0),
-        )
-        inviter_user = FakeUser(100, name="inviter")
-        cog.bot.users[100] = inviter_user
-
-        cog.invite_cache = {
-            "abc": InviteSnapshot(code="abc", uses=0, inviter_id=100, ignored=False),
-        }
-        guild._invites = [
-            FakeInvite("abc", NOW, inviter=inviter, uses=1, guild=guild),
-        ]
-
-        await _join_and_settle(cog, member)
-
-        assert cog.shop_db.transactions == []
-        assert inviter_user.sent == []
-        joined = await cog.db.get_user(123, 200)
-        assert joined["attribution_status"] == "attributed"
 
     asyncio.run(scenario())
 
@@ -1216,7 +1112,6 @@ def test_lock_serialization_settlement_blocks_concurrent_sync(tmp_path):
         release_settlement.set()
         await settlement_task
         await asyncio.wait_for(sync_task, timeout=1)
-        assert sync_task.done()
 
     asyncio.run(scenario())
 
@@ -1278,21 +1173,33 @@ def test_member_joining_during_settlement_is_settled_by_same_task_loop(tmp_path)
     asyncio.run(scenario())
 
 
-def test_initialize_invite_cache_then_sync_invite_links_does_not_deadlock(tmp_path):
+@pytest.mark.parametrize("sync_first", [False, True])
+def test_invite_attribution_is_independent_of_leaderboard_refresh(tmp_path, sync_first):
     async def scenario():
         guild = FakeGuild([])
-        guild._invites = [FakeInvite("abc", NOW, inviter=None, uses=0, guild=guild)]
+        invite = FakeInvite("abc", NOW, inviter=FakeUser(100), uses=2, guild=guild)
+        guild._invites = [invite]
         cog = await _build_leaderboard_cog(tmp_path, guild)
         cog._invite_cache_initialized = False
+        await asyncio.wait_for(cog.initialize_invite_cache(source="startup"), timeout=1)
+        # A successful refresh after an outage anchors the next attributable use.
+        invite.uses += 1
+        with patch.object(guild, "invites", side_effect=_http_exception()):
+            await _join_and_settle(cog, SimpleNamespace(id=199, guild=guild))
+        assert (await cog.db.get_user(123, 199))["attribution_status"] == "unknown"
+        await cog.sync_invite_links(source="scheduled")
 
-        summary_init = await asyncio.wait_for(cog.initialize_invite_cache(source="test"), timeout=1)
-        assert summary_init is not None
-
-        summary_sync = await asyncio.wait_for(
-            cog.sync_invite_links(source="test-followup"),
-            timeout=1,
-        )
-        assert summary_sync is not None
+        invite.uses += 1
+        await _enqueue_join(cog, SimpleNamespace(id=200, guild=guild))
+        if not sync_first:
+            await cog._settle_pending_joins()
+        for source in ("scheduled", "manual"):
+            await asyncio.wait_for(cog.sync_invite_links(source=source), timeout=1)
+        assert (await cog.db.get_invite_link(123, "abc"))["uses"] == 4
+        if sync_first:
+            await cog._settle_pending_joins()
+        assert (await cog.db.get_user(123, 200))["invited_by_user_id"] == 100
+        assert [(tx["user_id"], tx["amount"]) for tx in cog.shop_db.transactions] == [(100, 60)]
 
     asyncio.run(scenario())
 
@@ -1327,9 +1234,8 @@ def test_invite_sync_refreshes_configured_message(monkeypatch, tmp_path):
         await InviteGuardCog.invite_sync.callback(cog, interaction)
 
         assert events[0] == ("defer", True, True)
-        assert "邀请链接已同步，排行榜已刷新" in events[1][1]
-        assert "message_id: 777" in events[1][1]
-        assert message.edits
+        assert events[1][1] == t("invite_guard.messages.sync_summary", scanned=0, inserted=0,
+                                 updated=0, marked_inactive=0, message_id=777)
         edit = message.edits[-1]
         assert edit["content"] is None
         assert edit["embed"] is None
@@ -1340,16 +1246,15 @@ def test_invite_sync_refreshes_configured_message(monkeypatch, tmp_path):
         assert container["accent_color"] == 0x7C3AED
         assert [component["type"] for component in container["components"]] == [10, 14, 9, 14, 10]
         header = container["components"][0]["content"]
-        assert header.startswith("### 🏆 邀请排行榜\n更新于 <t:")
-        assert header.rstrip().endswith(":R>")
+        assert t("invite_guard.leaderboard.title") in header
+        assert re.search(r"<t:\d+:R>", header)
         assert container["components"][1]["divider"] is True
-        assert container["components"][2]["components"][0]["content"] == "🥇 <@100>  **1** 人"
-        assert container["components"][2]["accessory"]["media"]["url"] == "https://cdn.example.test/bot.png"
-        assert "active invite" not in container["components"][2]["components"][0]["content"]
-        assert container["components"][3]["divider"] is True
-        assert container["components"][4]["content"] == (
-            "-# 每个新成员只会被第一次有效普通邀请计入一次，退出后重新加入不会重复计数。"
+        assert container["components"][2]["components"][0]["content"] == t(
+            "invite_guard.leaderboard.entry", badge="🥇", user="<@100>", count=1,
         )
+        assert container["components"][2]["accessory"]["media"]["url"] == "https://cdn.example.test/bot.png"
+        assert container["components"][3]["divider"] is True
+        assert container["components"][4]["content"] == "-# " + t("invite_guard.leaderboard.footer")
 
     asyncio.run(scenario())
 
@@ -1375,8 +1280,7 @@ def test_invite_create_embed_creates_new_runtime_panel(monkeypatch, tmp_path):
         await InviteGuardCog.invite_create_embed.callback(cog, interaction, channel)
 
         assert events[0] == ("defer", True, True)
-        assert "邀请排行榜面板已创建" in events[1][1]
-        assert "message_id: 999" in events[1][1]
+        assert events[1][1] == t("invite_guard.messages.create_panel", channel=channel.mention, scanned=0, message_id=999)
         assert len(channel.sent_messages) == 1
         assert channel.sent_messages[0]["view"].has_components_v2() is True
         assert cog._runtime_leaderboard_channel_id == 555
@@ -1422,7 +1326,10 @@ def test_leaderboard_excludes_bots_and_fills_human_places(tmp_path, counts_chang
         view = await cog._build_leaderboard_view(cog.leaderboard_settings)
         body = view.to_components()[0]["components"][2]["components"][0]["content"]
 
-        assert body == "🥇 <@102>  **2** 人\n🥈 <@104>  **2** 人"
+        assert body.splitlines() == [
+            t("invite_guard.leaderboard.entry", badge="🥇", user="<@102>", count=2),
+            t("invite_guard.leaderboard.entry", badge="🥈", user="<@104>", count=2),
+        ]
         assert fetch_calls == [103, 104]
         if counts_change_during_lookup:
             updated = await cog.db.get_leaderboard(123, 10)
@@ -1451,12 +1358,12 @@ def test_leaderboard_skips_unresolved_accounts_and_retries_next_refresh(tmp_path
         cog.bot.fetch_user = unavailable_user
         view = await cog._build_leaderboard_view(cog.leaderboard_settings)
         body = view.to_components()[0]["components"][2]["components"][0]["content"]
-        assert body == "🥇 <@101>  **1** 人"
+        assert body == t("invite_guard.leaderboard.entry", badge="🥇", user="<@101>", count=1)
 
         cog.bot.users[100] = FakeUser(100)
         view = await cog._build_leaderboard_view(cog.leaderboard_settings)
         body = view.to_components()[0]["components"][2]["components"][0]["content"]
-        assert body == "🥇 <@100>  **1** 人"
+        assert body == t("invite_guard.leaderboard.entry", badge="🥇", user="<@100>", count=1)
 
     asyncio.run(scenario())
 
@@ -1516,15 +1423,15 @@ def test_combined_monthly_top_ten_and_total_panel_with_previous_champion(tmp_pat
             view = await cog._build_leaderboard_view(cog.leaderboard_settings)
             items = view.to_components()[0]['components']
             assert [item['type'] for item in items] == [10, 14, 9, 14, 10, 14, 10]
-            assert '更新于 <t:' in items[0]['content']
-            assert '｜　👑8月邀请冠军：<@100>' in items[0]['content']
+            assert re.search(r'<t:\d+:R>', items[0]['content'])
+            assert t('invite_guard.monthly.champion', month=8, user='<@100>') in items[0]['content']
             monthly = items[4]['content']
-            assert monthly.startswith('### 📅 9月邀请排行 · TOP 10')
-            assert monthly.count('<@') == 10
-            assert '<@99>' not in monthly and '<@110>' not in monthly
-            assert items[2]['components'][0]['content'].count('<@') == 12
-            assert '总邀请排行' in items[2]['components'][0]['content']
-            assert items[6]['content'] == '-# 每月1日00:00（Europe/Berlin）结算上月邀请奖励'
+            assert monthly.startswith(t('invite_guard.monthly.title', month=9))
+            assert re.findall(r'<@\d+>', monthly) == [f'<@{i}>' for i in range(100, 110)]
+            total = items[2]['components'][0]['content']
+            assert total.startswith(t('invite_guard.monthly.total_title'))
+            assert re.findall(r'<@\d+>', total) == [f'<@{i}>' for i in range(100, 112)]
+            assert items[6]['content'] == t('invite_guard.monthly.footer', timezone='Europe/Berlin')
         finally:
             await cog.shop_db.close()
 
@@ -1551,15 +1458,18 @@ def test_monthly_settlement_pays_only_ten_humans_and_sends_dm_once(tmp_path):
                 payload = user.sent[0]['kwargs']
                 components = payload['view'].to_components()
                 text = components[0]['components'][0]['content']
-                assert '9月邀请排行奖励' in text and str(row['points']) in text
-                assert f"额外 **{row['points']} 积分**奖励已到账" in text
-                assert components[0]['components'][-1]['content'] == '-# 结算月份：2026年9月 · 小鸟助手 邀请激励系统'
+                assert t('invite_guard.monthly.notification_title', month=9) in text
+                assert str(row['points']) in text
+                if row['rank'] == 1:
+                    assert t('invite_guard.monthly.rank_1') in text
+                assert components[0]['components'][-1]['content'] == '-# ' + t(
+                    'invite_guard.monthly.notification_footer', year=2026, month=9,
+                )
                 expected_image = f"invitation_no{row['rank']}.png" if row['rank'] <= 3 else 'invitation_no4-10.png'
                 assert Path(payload['file'].fp.name).name == expected_image
                 assert payload['file'].fp.closed
                 assert components[1]['components'][0]['url'] == 'https://discord.com/channels/123/555/777'
                 assert payload['allowed_mentions'].everyone is False
-            assert '9月邀请 👑冠军**！' in cog.bot.users[100].sent[0]['kwargs']['view'].to_components()[0]['components'][0]['content']
             await settle_months(cog, cog.leaderboard_settings, now)
             assert len(cog.bot.users[100].sent) == 1
         finally:
@@ -1649,21 +1559,25 @@ def test_monthly_offline_catchup_processes_empty_months_without_stale_champion(t
     asyncio.run(scenario())
 
 
-def test_monthly_background_schedule_uses_berlin_midnight(tmp_path, monkeypatch):
+def test_invite_tasks_schedule_berlin_midnight_and_stop_on_unload(tmp_path):
     async def scenario():
-        from discord.ext import tasks
         from zoneinfo import ZoneInfo
         cog = await _build_monthly_cog(tmp_path, human_count=0)
-        cog.settings = _settings(enabled=False)
-        started = []
-        monkeypatch.setattr(tasks.Loop, 'start', lambda loop: started.append(loop.coro.__name__))
+        cog.bot.wait_until_ready = asyncio.Event().wait
+        loops = [cog.invite_monthly_task, cog.invite_cleanup_task, cog.invite_leaderboard_task]
         try:
             await cog.cog_load()
-            assert 'invite_monthly_task' in started
+            assert all(loop.is_running() for loop in loops)
             scheduled = cog.invite_monthly_task.time[0]
             assert scheduled.hour == 0 and scheduled.minute == 0
             assert scheduled.tzinfo == ZoneInfo('Europe/Berlin')
+            cog._enqueue_pending_join(SimpleNamespace(id=200), _leaderboard_settings(attribution_batch_window_seconds=60))
+            settlement = cog._settle_task
+            await cog.cog_unload()
+            assert settlement.cancelled()
+            assert all(not loop.is_running() for loop in loops)
         finally:
+            await cog.cog_unload()
             await cog.shop_db.close()
 
     asyncio.run(scenario())

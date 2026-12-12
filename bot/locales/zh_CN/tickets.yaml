@@ -128,6 +128,7 @@ messages:
   admin_remove_type: 已将 {mention} 从 {type} 的管理员中移除
   admin_add_failed: '添加失败: {mention} 已经是管理员'
   admin_remove_failed: '移除失败: {mention} 不是管理员'
+  admin_save_failed: 工单管理员配置未能完整保存，请核对全局和分类权限。
   admin_list_roles_header: '身份组:'
   admin_list_users_header: '个人:'
   admin_list_empty: 无

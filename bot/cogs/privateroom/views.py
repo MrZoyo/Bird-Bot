@@ -11,19 +11,15 @@ from .store import gradient_banner
 
 
 class ConfirmPurchaseView(discord.ui.View):
-    def __init__(self, cog, user, hours, percentage, cost, balance, is_restore=False, old_room=None, is_renewal=False):
+    def __init__(self, cog, user, cost, balance, *, is_restore=False, old_room=None, is_renewal=False):
         super().__init__(timeout=300)
         self.cog = cog
         self.user = user
-        self.hours = hours
-        self.percentage = percentage
         self.cost = cost
         self.balance = balance
         self.is_restore = is_restore
         self.old_room = old_room
         self.is_renewal = is_renewal
-
-        # 加载消息文本
 
         # 添加确认按钮
         if is_renewal:

@@ -18,10 +18,10 @@ Bird Bot starts through `run.py`:
 3. Import `bot.main.run_bot()` only after environment loading completes.
 4. Read and validate `bot/config/main.yaml`.
 5. Build explicit Discord intents: members, message content, voice states, guild messages, and guild reactions; Presence Intent stays disabled.
-6. Iterate over `bot.main.COG_SPECS`, skipping disabled cogs and cogs with missing required config.
-7. Initialize each loaded cog, its database managers, persistent views, and background tasks.
-8. Synchronize application commands.
-9. Close retained database managers after cog tasks stop during shutdown.
+6. Load enabled entries from `bot.main.COG_SPECS` and distinguish disabled features, configuration errors, load failures and successful loads.
+7. Initialize databases and tasks in `cog_load`. Work that relies on Discord caches waits for readiness.
+8. Publish global commands only after every enabled cog has loaded. Clear guild copies after global sync succeeds. The admin-channel command `!synccommands` uses the same checks.
+9. On load failure, unload or shutdown, cancel and await owned tasks before closing connections that no remaining cog uses.
 
 `COG_SPECS` is the active-module registry. Additions and removals must update code, config templates, locale files, tests, and user documentation together.
 
@@ -44,6 +44,15 @@ Active cogs are packages rather than flat `*_cog.py` files. A feature package co
 - focused helpers such as `embeds.py`, `service.py`, or `full_message.py` when the feature needs them.
 
 Cogs coordinate Discord interactions. Persistent data access belongs in the feature database manager under `bot/utils/`, and reusable cross-feature behavior belongs in a shared helper.
+
+### Four core feature packages
+
+| Package | Responsibilities | Behavior to preserve |
+|---|---|---|
+| [invite_guard](../../bot/cogs/invite_guard) | `settings.py` parses configuration, `links.py` normalizes invite records and `cleanup.py` handles removal. `leaderboard.py` and `views.py` handle presentation. `attribution.py`, `rewards.py` and `monthly.py` cover attribution, payments and monthly settlement. | Only settlement advances known counts. Refreshes can fill missing counts. An account lookup failure defers monthly settlement but can skip a row on the live board. |
+| [privateroom](../../bot/cogs/privateroom) | `offers.py` calculates prices and builds prompts, `store.py` handles product settings and assets, `checkout.py` validates orders, `lifecycle.py` manages channels and `notifications.py` delivers receipts and reminders. | Purchases, recovery, renewal, revocation, expiry and gradient passes share one lock per user. Room messages and DMs are independent after payment. |
+| [tickets](../../bot/cogs/tickets) | `service.py` handles creation, claims, collaborators and closure. `notifications.py` handles DMs and logs. `recovery.py` restores controls. | Commands and controls share state changes while retaining their own permission and notification rules. Conditional writes allow one successful claim. |
+| [ban](../../bot/cogs/ban) | `service.py` applies moderation actions, `spam.py` handles automated defense, `scheduler.py` manages unban tasks and `views.py` builds messages. | Actions for the same guild member are serialized. Timers must match both the current record and its deadline. |
 
 ## Data ownership
 
@@ -79,7 +88,9 @@ Every runtime connection goes through `bot.utils.db_connect.connect_database()`.
 - verifies that the database is readable before feature queries run;
 - enforces `DCGSH_DB_REQUIRE_ENCRYPTION=1` when production requires a key.
 
-Feature managers own schema creation and queries. Cross-version schema changes use `bot.utils.schema_migrations`. Several managers keep async connections open, so shutdown collects managers from loaded cogs and closes them after background loops stop.
+Feature managers own schema creation and queries. Cross-version migrations use `bot.utils.schema_migrations`. Check-ins, makeup check-ins, room purchases and renewals, and gradient passes use `ShopDatabaseManager.write_transaction` to commit business records, balances and ledger entries on one connection. Discord calls run outside write transactions.
+
+The InviteGuard v4 migration adds `invite_pending_rewards`. Attribution and reward registration commit together. Confirming a successful payment removes its pending entry. The package changes require no additional migrations.
 
 ### Database managers
 
@@ -123,6 +134,7 @@ The full-room state for team-up invitations has one shared formatter: `bot.cogs.
 | `channel_validator.py` | Default administrator-channel checks and voice-state validation for contexts and interactions |
 | `components_v2.py` | Common Components v2 construction and payload helpers |
 | `db_connect.py` | Plain SQLite and SQLCipher connection entry point |
+| `db_backup.py` | Online snapshots, restore checks, atomic publication and rotation by filename |
 | `db_lifecycle.py` | Discovery and orderly closing of database managers |
 | `file_utils.py` | Directory trees, archive creation, size checks, and temporary-file cleanup |
 | `i18n.py` | Runtime locale lookup |
@@ -169,7 +181,15 @@ Use `fmt_user`, `fmt_channel`, `fmt_role`, and `fmt_guild`. Numeric IDs use ASCI
 
 ## Production customization
 
-The repository contains generic locale text and images. A production clone may intentionally edit tracked files under `bot/locales/` and `resources/images/` for its community while keeping real YAML config ignored.
+Put deployment-specific copy in `local/locales/<lang>/<module>.yaml`. For example, to override one makeup reminder, put this line in `local/locales/zh_CN/shop.yaml`.
+
+```yaml
+makeup_already_checked_in: "{date} 已经签过了，积分余额保持不变。"
+```
+
+Local keys override the corresponding language under `bot/locales/`, including `commands.yaml`. Other keys retain the deployment's existing copy. Missing runtime text falls back to `zh_CN`. Keep placeholder names, conversions and format specifications intact. Unknown or incompatible overrides produce warnings while valid keys still load. Restart to pick up changes.
+
+Mirror the relative paths of check-in, welcome, invite reward and store images under `local/images/`, for example `local/images/checkin.png`. Missing files fall back to `resources/images/`. Existing application emojis stay intact. Git ignores both local directories, so back them up separately. Existing edits to tracked files continue to work and stay in place.
 
 Preserve that drift with `git stash`, pull the upstream changes, then apply the stash and resolve content conflicts deliberately. Never run `git reset --hard` or another force-overwriting update on a production checkout with local content changes.
 

@@ -1,6 +1,5 @@
 # bot/utils/file_utils.py
 import os
-from typing import List, Tuple
 
 
 def generate_file_tree(path: str, prefix: str = "") -> str:

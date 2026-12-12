@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/en/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.1.1-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Current release: Bird Bot v2.1.1">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.0-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.0">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -140,7 +140,7 @@ Real `bot/config/*.yaml` files are gitignored because they contain deployment ID
 uv run python run.py
 ```
 
-At startup, Bird Bot loads enabled cogs, restores supported persistent views and background tasks, then synchronizes global slash commands. The console lists loaded and skipped cogs.
+At startup, Bird Bot loads enabled cogs and restores supported persistent views and background tasks. It synchronizes commands only when every enabled cog has loaded successfully. Check the logs and restart after correcting missing configuration or load errors. The admin-channel command `!synccommands` uses the same readiness check.
 
 ## Configuration
 
@@ -216,7 +216,11 @@ Read [PRIVACY.md](docs/en/PRIVACY.md) before production use. It contains the com
 
 ## Upgrading a deployment
 
-Production servers may customize tracked locale files under `bot/locales/` and images under `resources/images/`. Preserve those changes during upgrades:
+Before upgrading, back up the database configured in `main.db_path` and the matching SQLCipher key file if encryption is enabled. For a running bot, use an online backup so it includes committed changes in the write-ahead log.
+
+Use the Git-ignored directories `local/locales/<lang>/` and `local/images/` for deployment-specific text and artwork. Supply only the keys and image files you want to override. Back up these directories before upgrading. See [production customization](docs/en/ARCHITECTURE.md#production-customization).
+
+If a deployment still customizes tracked files under `bot/locales/` and `resources/images/`, preserve those changes during upgrades.
 
 ```bash
 git stash push -m "production overrides"
@@ -225,14 +229,14 @@ git stash pop
 uv sync --frozen --python 3.12.3
 ```
 
-Before upgrading:
-
-1. Back up `data/bot.db`.
-2. Back up the matching SQLCipher key file if encryption is enabled.
-3. Review upstream config-template changes and apply relevant keys to the local YAML files.
-4. Restart the bot and inspect startup logs for skipped cogs or migration errors.
+Review upstream config-template changes and apply relevant keys to the local YAML files. Restart the bot and inspect startup logs for skipped cogs or migration errors.
 
 Database schema migrations run during startup where required. Never use `git reset --hard` or another force-overwriting update on a production checkout with server-specific locale or image changes.
+
+### Upgrading from 2.1.1 to 2.2.0
+
+- Rehearse the [upgrade and rollback procedure](docs/DEPLOYMENT.md) on a backup copy. InviteGuard v4 adds `invite_pending_rewards` for newly attributed rewards. Historical counts stay unchanged and generate no payouts. Keep the table if you roll back so a later upgrade can retry pending payments.
+- Merge new keys from `main.yaml`, `backup.yaml`, `shop.yaml`, `privateroom.yaml`, `tickets.yaml` and `ban.yaml` under `bot/locales/zh_CN/`. Check the private room revocation description in `commands.yaml`. After restart, check command sync and open ticket controls. Review any threads deleted while the bot was offline, since those tickets may still appear open.
 
 ### Upgrading from 2.1.0 to 2.1.1
 

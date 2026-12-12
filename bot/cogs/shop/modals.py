@@ -1,7 +1,11 @@
+import logging
+
 import discord
 
 from bot.utils.i18n import t
+from bot.utils.log_helpers import fmt_user
 from bot.utils.modal_helpers import add_labeled_text_input
+from bot.utils.shop_db import InsufficientBalance
 
 
 class CheckinMakeupModal(discord.ui.Modal):
@@ -48,47 +52,25 @@ class CheckinMakeupModal(discord.ui.Modal):
             )
             return
         
-        # Check balance again
-        current_balance = await self.db.get_user_balance(self.user_id)
-        if current_balance < self.cost:
-            await interaction.followup.send(
-                t('shop.makeup_checkin_insufficient_balance_description').format(
-                    cost=self.cost, 
-                    balance=current_balance
-                ),
-                ephemeral=True
+        try:
+            result = await self.db.makeup_checkin(self.user_id, self.missed_date, cost=self.cost)
+        except InsufficientBalance as exc:
+            message = t('shop.makeup_checkin_insufficient_balance_description').format(
+                cost=self.cost, balance=exc.balance,
             )
-            return
-        
-        # Perform makeup checkin
-        success = await self.db.add_makeup_record(self.user_id, self.missed_date)
-        if not success:
-            await interaction.followup.send(
-                t('shop.makeup_checkin_no_quota_description').format(
+        except Exception:
+            logging.exception("Failed to save makeup check-in for %s", fmt_user(interaction.user))
+            message = t('shop.checkin_save_failed')
+        else:
+            if result == "duplicate":
+                message = t('shop.makeup_already_checked_in').format(date=self.missed_date)
+            elif result == "no_quota":
+                message = t('shop.makeup_checkin_no_quota_description').format(
                     limit=self.conf['makeup_checkin_limit_per_month']
-                ),
-                ephemeral=True
-            )
-            return
-        
-        # Deduct balance
-        new_balance = await self.db.update_user_balance_with_record(
-            self.user_id,
-            -self.cost,
-            "makeup_checkin",
-            self.user_id,
-            f"Makeup check-in for {self.missed_date}"
-        )
-        
-        await interaction.followup.send(
-            t('shop.makeup_modal_success_private').format(
-                date=self.missed_date,
-                cost=self.cost
-            ),
-            ephemeral=True
-        )
-
-
+                )
+            else:
+                message = t('shop.makeup_modal_success_private').format(date=self.missed_date, cost=self.cost)
+        await interaction.followup.send(message, ephemeral=True)
 
 
 class BalanceModifyModal(discord.ui.Modal):

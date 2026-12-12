@@ -49,13 +49,10 @@ ROLE_TEXT = {
 class FakeResponse:
     def __init__(self, events):
         self.events = events
-        self.deferred = []
         self.messages = []
-        self.modals = []
 
     async def defer(self, *, ephemeral=False, **kwargs):
         self.events.append(("defer", ephemeral))
-        self.deferred.append({"ephemeral": ephemeral, **kwargs})
 
     async def send_message(self, content=None, *, ephemeral=False, **kwargs):
         self.events.append(("response", content))
@@ -67,7 +64,6 @@ class FakeResponse:
 
     async def send_modal(self, modal):
         self.events.append(("modal", type(modal).__name__))
-        self.modals.append(modal)
 
 
 class FakeFollowup:
@@ -123,7 +119,7 @@ class FakeMember:
     roles: list = field(default_factory=list)
 
     async def add_roles(self, *roles, reason=None):
-        self.events.append(("add_roles", [role.id for role in roles], reason))
+        self.events.append(("add_roles", [role.id for role in roles]))
         for role in roles:
             if role not in self.roles:
                 self.roles.append(role)
@@ -146,7 +142,6 @@ class FakeRoleDB:
 class FakeSignatureDB:
     def __init__(self, events):
         self.events = events
-        self.signatures = []
 
     async def get_user_signature(self, user_id):
         self.events.append(("db_get_signature", user_id))
@@ -158,7 +153,6 @@ class FakeSignatureDB:
 
     async def update_user_signature(self, user_id, signature, available_slot):
         self.events.append(("db_update_signature", user_id, signature, available_slot))
-        self.signatures.append((user_id, signature, available_slot))
         return True
 
     async def get_signature_remaining_changes(self, user_id, **kwargs):
@@ -277,21 +271,14 @@ def test_achievement_role_button_adds_start_role_then_highest_eligible_role(monk
 
         await view.on_button_click(interaction)
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "defer",
-            "add_roles",
-            "db_progress",
-            "add_roles",
-            "followup",
+        assert events == [
+            ("defer", False),
+            ("add_roles", [30]),
+            ("db_progress", 123, "message"),
+            ("add_roles", [20]),
+            ("followup", "awarded Veteran"),
         ]
-        assert events[1] == ("add_roles", [30], "Adding achievement start role")
-        assert events[3] == ("add_roles", [20], "Adding achievement role")
-        assert [role.id for role in member.roles] == [30, 20]
-        assert interaction.followup.messages[0] == {
-            "content": "awarded Veteran",
-            "ephemeral": True,
-        }
+        assert interaction.followup.messages[0]["ephemeral"] is True
 
     asyncio.run(scenario())
 
@@ -303,27 +290,18 @@ def test_achievement_role_view_hides_disabled_feature_role_types(monkeypatch):
 
     view = AchievementRoleView(FakeBot(role_cog=None))
 
-    assert [
-        child.custom_id
-        for child in view.walk_children()
-        if getattr(child, "custom_id", None) is not None
-    ] == ["message"]
-    assert [achievement["type"] for achievement in view.achievements] == [
-        "message",
-        "message",
-    ]
-    assert view.has_components_v2() is True
+    # The pickup handler also uses this list when resolving an existing button.
+    assert {item["type"] for item in view.achievements} == {"message"}
     container = view.to_components()[0]
     assert [component["type"] for component in container["components"]] == [10, 14, 9, 10]
     assert container["components"][0]["content"] == "### Pick achievement"
     assert container["components"][1]["divider"] is True
-    sections = [component for component in container["components"] if component["type"] == 9]
-    assert len(sections) == 1
-    assert sections[0]["components"][0]["content"] == (
+    section = container["components"][2]
+    assert section["components"][0]["content"] == (
         "**Messages**\n- **Chatter** : `10`\n- **Veteran** : `50`"
     )
-    assert sections[0]["accessory"]["label"] == "Messages"
-    assert sections[0]["accessory"]["custom_id"] == "message"
+    assert section["accessory"]["label"] == "Messages"
+    assert section["accessory"]["custom_id"] == "message"
     assert container["components"][-1]["content"] == "-# Pickup footer"
 
 
@@ -397,7 +375,6 @@ def test_signature_button_rejects_user_without_voice_time_before_modal(monkeypat
             ("response", "need 60, have 12"),
         ]
         assert interaction.response.messages[0]["ephemeral"] is True
-        assert interaction.response.modals == []
 
     asyncio.run(scenario())
 
@@ -426,22 +403,15 @@ def test_signature_modal_updates_signature_before_success_followup(monkeypatch):
 
         await modal.on_submit(interaction)
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "defer",
-            "db_get_signature",
-            "db_find_slot",
-            "db_update_signature",
-            "db_remaining",
-            "followup",
+        assert events == [
+            ("defer", False),
+            ("db_get_signature", 123),
+            ("db_find_slot", 123, {"cooldown_days": 14}),
+            ("db_update_signature", 123, "hello", 1),
+            ("db_remaining", 123, {"cooldown_days": 14}),
+            ("followup", "saved hello; remaining 2"),
         ]
-        assert events[2] == ("db_find_slot", 123, {"cooldown_days": 14})
-        assert events[4] == ("db_remaining", 123, {"cooldown_days": 14})
-        assert signature_db.signatures == [(123, "hello", 1)]
-        assert interaction.followup.messages[0] == {
-            "content": "saved hello; remaining 2",
-            "ephemeral": True,
-        }
+        assert interaction.followup.messages[0]["ephemeral"] is True
 
     asyncio.run(scenario())
 

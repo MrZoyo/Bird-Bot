@@ -39,15 +39,7 @@ class BaseDatabaseManager:
         return connection
 
     async def close(self) -> None:
-        lock = getattr(self, "_persistent_connection_lock", None)
-        if lock is None:
-            connection = getattr(self, "_persistent_connection", None)
-            if connection is not None:
-                await connection.close()
-                self._persistent_connection = None
-            return
-
-        async with lock:
+        async with self._get_persistent_connection_lock():
             connection = getattr(self, "_persistent_connection", None)
             if connection is not None:
                 await connection.close()
@@ -82,3 +74,11 @@ async def close_database_managers(managers: Iterable[BaseDatabaseManager]) -> No
                 "Failed to close database manager %s",
                 manager.__class__.__name__,
             )
+
+
+async def close_cog_databases(cog: Any, remaining_cogs: Iterable[Any]) -> None:
+    """Release connections after the cog's tasks exit, including on a failed load."""
+    retained = {id(db) for db in collect_database_managers_from_cogs(remaining_cogs)}
+    await close_database_managers(
+        db for db in collect_database_managers_from_cogs([cog]) if id(db) not in retained
+    )

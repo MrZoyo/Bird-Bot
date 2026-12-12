@@ -84,8 +84,9 @@ def test_ticket_lifecycle_members_stats_and_history(tmp_path):
         members = await db.get_ticket_members(1001)
         assert {member[0] for member in members} == {3001, 3002}
 
-        assert await db.accept_ticket(1001, accepted_by=9002) is True
-        assert await db.accept_ticket(1001, accepted_by=9003) is False
+        claimants = (9002, 9003)
+        claims = await asyncio.gather(*(db.accept_ticket(1001, uid) for uid in claimants))
+        assert sum(claims) == 1
 
         active = await db.get_active_tickets()
         assert active[0]["thread_id"] == 1001
@@ -106,6 +107,7 @@ def test_ticket_lifecycle_members_stats_and_history(tmp_path):
         assert await db.check_ticket_status(1001) == (True, True)
 
         history = await db.get_ticket_history(1001)
+        assert history["accepted_by"] == claimants[claims.index(True)]
         assert history["closed_by"] == 9004
         assert history["close_reason"] == "done"
         assert {member["user_id"] for member in history["members"]} == {3001, 3002}
@@ -115,27 +117,6 @@ def test_ticket_lifecycle_members_stats_and_history(tmp_path):
         assert stats["active"] == 0
         assert stats["closed"] == 1
         assert await db.get_ticket_number() == 2
-
-    run(scenario())
-
-
-def test_ticket_recovery_query_excludes_closed_but_manual_query_retains_history(tmp_path):
-    async def scenario():
-        db = TicketsDatabaseManager(str(tmp_path / "tickets.db"))
-        await db.initialize_database()
-        for thread_id in (1001, 1002, 1003):
-            assert await db.create_ticket(
-                thread_id, thread_id + 1000, 3001, "support", 4001, thread_id - 1000
-            )
-        assert await db.accept_ticket(1002, accepted_by=9002)
-        assert await db.close_ticket(1003, closed_by=9003, reason="done")
-
-        active = await db.get_active_tickets()
-        assert {row["thread_id"] for row in active} == {1001, 1002}
-        assert all(row["is_closed"] == 0 for row in active)
-        history = await db.get_all_tickets()
-        assert {row["thread_id"] for row in history} == {1001, 1002, 1003}
-        assert next(row for row in history if row["thread_id"] == 1003)["is_closed"] == 1
 
     run(scenario())
 

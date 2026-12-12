@@ -1,9 +1,6 @@
 # bot/utils/tickets_db.py
 import json
-import sqlite3
-import aiosqlite
 import logging
-from datetime import datetime
 from typing import Optional, List, Tuple, Dict
 
 from .db_connect import connect_database
@@ -265,86 +262,65 @@ class TicketsDatabaseManager(BaseDatabaseManager):
                 return False, False  # Ticket doesn't exist
             return True, bool(result[0])  # Returns (exists, is_closed)
 
-    async def add_ticket_member(self, thread_id: int, user_id: int,
-                                added_by: int) -> bool:
-        """Add a member to a ticket if they're not already in it."""
+    async def add_ticket_member(self, thread_id: int, user_id: int, added_by: int) -> bool:
+        """Register a member only while the ticket is open."""
         async with connect_database(self.db_path) as db:
             try:
-                # First check if ticket exists and is not closed
-                ticket_exists, is_closed = await self.check_ticket_status(thread_id)
-                if not ticket_exists:
-                    return False
-                if is_closed:
-                    return False
-
-                # Check if member already exists
-                if await self.check_member_exists(thread_id, user_id):
-                    return False
-
-                # Add new member
-                await db.execute('''
+                async with db.execute("""
                     INSERT INTO ticket_new_members (thread_id, user_id, added_by, added_at)
-                    VALUES (?, ?, ?, datetime('now'))
-                ''', (thread_id, user_id, added_by))
+                    SELECT thread_id, ?, ?, datetime('now') FROM tickets_new
+                    WHERE thread_id = ? AND is_closed = 0
+                    ON CONFLICT(thread_id, user_id) DO NOTHING
+                """, (user_id, added_by, thread_id)) as cursor:
+                    added = cursor.rowcount == 1
                 await db.commit()
-                return True
-            except Exception as e:
-                logging.error(f"Error adding ticket member: {e}")
+                return added
+            except Exception:
+                logging.exception("Error adding ticket member")
                 return False
+
+    async def discard_member_add(self, thread_id: int, user_id: int, added_by: int) -> None:
+        """Release a newly reserved membership after Discord rejected the addition."""
+        async with connect_database(self.db_path) as db:
+            await db.execute("""
+                DELETE FROM ticket_new_members
+                WHERE thread_id = ? AND user_id = ? AND added_by = ?
+                  AND EXISTS (SELECT 1 FROM tickets_new WHERE thread_id = ? AND creator_id <> ?)
+            """, (thread_id, user_id, added_by, thread_id, user_id))
+            await db.commit()
 
     async def accept_ticket(self, thread_id: int, accepted_by: int) -> bool:
-        """Mark a ticket as accepted if it's not already accepted."""
+        """Only the first claimant of an open ticket can succeed."""
         async with connect_database(self.db_path) as db:
             try:
-                # Check if ticket is already accepted
-                cursor = await db.execute('''
-                    SELECT is_accepted, is_closed FROM tickets_new 
-                    WHERE thread_id = ?
-                ''', (thread_id,))
-                result = await cursor.fetchone()
-                if not result:
-                    return False
-                if result[0] or result[1]:  # is_accepted or is_closed
-                    return False
-
-                # Update ticket
-                await db.execute('''
-                    UPDATE tickets_new 
-                    SET accepted_by = ?, 
-                        accepted_at = datetime('now'),
-                        is_accepted = 1
-                    WHERE thread_id = ?
-                ''', (accepted_by, thread_id))
+                async with db.execute("""
+                    UPDATE tickets_new
+                    SET accepted_by = ?, accepted_at = datetime('now'), is_accepted = 1
+                    WHERE thread_id = ? AND is_accepted = 0 AND is_closed = 0
+                """, (accepted_by, thread_id)) as cursor:
+                    accepted = cursor.rowcount == 1
                 await db.commit()
-                return True
-            except Exception as e:
-                logging.error(f"Error accepting ticket: {e}")
+                return accepted
+            except Exception:
+                logging.exception("Error accepting ticket")
                 return False
 
-    async def close_ticket(self, thread_id: int, closed_by: int,
-                           reason: str) -> bool:
-        """Close a ticket if it's not already closed."""
+    async def close_ticket(
+        self, thread_id: int, closed_by: int, reason: str, *, ticket_channel_id: Optional[int] = None,
+    ) -> bool:
+        """Keep the first closure, including when a deletion races a manual close."""
         async with connect_database(self.db_path) as db:
             try:
                 cursor = await db.execute('''
-                    SELECT is_closed FROM tickets_new WHERE thread_id = ?
-                ''', (thread_id,))
-                result = await cursor.fetchone()
-                if not result or result[0]:  # Doesn't exist or already closed
-                    return False
-
-                await db.execute('''
-                    UPDATE tickets_new 
-                    SET closed_by = ?,
-                        closed_at = datetime('now'),
-                        close_reason = ?,
-                        is_closed = 1
-                    WHERE thread_id = ?
-                ''', (closed_by, reason, thread_id))
+                    UPDATE tickets_new
+                    SET closed_by = ?, closed_at = datetime('now'), close_reason = ?, is_closed = 1
+                    WHERE thread_id = ? AND is_closed = 0
+                      AND (? IS NULL OR ticket_channel_id = ?)
+                ''', (closed_by, reason, thread_id, ticket_channel_id, ticket_channel_id))
                 await db.commit()
-                return True
-            except Exception as e:
-                logging.error(f"Error closing ticket: {e}")
+                return cursor.rowcount == 1
+            except Exception:
+                logging.exception("Error closing ticket")
                 return False
 
     async def get_ticket_stats(self) -> dict:
@@ -444,24 +420,6 @@ class TicketsDatabaseManager(BaseDatabaseManager):
                 logging.error(f"Error getting tickets: {e}")
                 # A failed read must not mark startup recovery as complete.
                 raise
-
-    async def clean_invalid_tickets(self, valid_thread_ids: List[int]) -> None:
-        """Clean up tickets for threads that no longer exist."""
-        async with connect_database(self.db_path) as db:
-            try:
-                await db.execute('''
-                    DELETE FROM ticket_new_members 
-                    WHERE thread_id NOT IN ({})
-                '''.format(','.join('?' * len(valid_thread_ids))), valid_thread_ids)
-
-                await db.execute('''
-                    DELETE FROM tickets_new 
-                    WHERE thread_id NOT IN ({})
-                '''.format(','.join('?' * len(valid_thread_ids))), valid_thread_ids)
-
-                await db.commit()
-            except Exception as e:
-                logging.error(f"Error cleaning invalid tickets: {e}")
 
     async def get_ticket_number(self, thread_id: int = None) -> int:
         """Get next ticket number based on highest existing ticket number."""

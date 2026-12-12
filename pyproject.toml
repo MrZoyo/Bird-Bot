@@ -1,6 +1,6 @@
 [project]
 name = "dcgameserverhelper"
-version = "2.1.1"
+version = "2.2.0"
 description = "Discord game server helper bot"
 requires-python = ">=3.12"
 dependencies = [
@@ -37,6 +37,10 @@ exclude = [
 [tool.ruff.lint]
 select = [
     "E722",
+    "F401",
+    "F811",
+    "F821",
+    "F841",
 ]
 
 [tool.pytest.ini_options]

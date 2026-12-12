@@ -71,6 +71,10 @@ tools/migration_report.md
 old_function/**/*.json
 old_function/**/*.yaml
 
+# Per-deployment content overrides
+/local/locales/
+/local/images/
+
 # Testing
 .coverage
 htmlcov/

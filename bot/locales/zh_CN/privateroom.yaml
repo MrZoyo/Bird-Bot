@@ -112,6 +112,8 @@ messages:
   error_renewal_insufficient_balance_description: 您的积分不足以续费私人房间
   error_renewal_failed: ❌ 续费失败，请联系管理员。
   confirm_booster_bonus: '🚀 助力用户加成: **+{bonus_hours}** 小时'
+  booster_bonus_title: 🚀 助力用户加成
+  booster_bonus_hours: '**+{bonus_hours}** 小时'
   error_insufficient_balance_booster_info: 💡 成为助力用户可额外获得 {booster_hours} 小时时长加成！
   renewal_reminder_title: ⏰ 私人房间即将过期提醒
   renewal_reminder_description: "您的私人房间 **{room_name}** 即将在 **{days_remaining}** 天后过期。\n\

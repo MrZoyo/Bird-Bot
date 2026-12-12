@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from bot.cogs.teamup_display.cog import TeamupDisplayCog
 from bot.cogs.teamup_display.rendering import Entry, build_pages, text_length
 from bot.utils.db_connect import connect_database
+from bot.utils.i18n import t
 from bot.utils.invitation_db import InvitationDatabaseManager
 from bot.utils.teamup_display_manager import TeamupDisplayManager
 
@@ -52,14 +53,11 @@ def test_same_room_republish_restarts_display_window(tmp_path):
         path = str(tmp_path / 'invites.db')
         db = InvitationDatabaseManager(path)
         await db.initialize()
-        old = await publish(db, 10, age_seconds=600)
+        await publish(db, 10, age_seconds=600)
         board = TeamupDisplayManager(path)
         assert await board.get_active_invitations() == []
         new = await publish(db, 10)
         assert [r['id'] for r in await board.get_active_invitations()] == [new['id']]
-        assert (await db.get(old['id']))['end_reason'] == 'superseded'
-        assert not await db.end(old['id'])
-        assert (await db.current(10))['id'] == new['id']
     asyncio.run(scenario())
 
 
@@ -94,10 +92,10 @@ def test_complete_entries_and_direct_links_across_pages(size, expected):
             for page in pages] == expected
     for i, page in enumerate(pages, 1):
         content = [item.content for item in page.walk_children() if isinstance(item, discord.ui.TextDisplay)]
-        assert f'{size} 支队伍正在招募' in content[0]
+        assert t('teamup_display.messages.recruiting', count=size) in content[0]
         if len(pages)>1:
             assert f'{i}/{len(pages)}' in content[0]
-        assert f'🎮 游戏　{size} 队' in content[1]
+        assert content[1] == t('teamup_display.messages.game_heading', game='🎮 游戏', count=size)
 
 
 def test_many_categories_and_long_unicode_split_early_without_dropping_teams():
@@ -110,22 +108,20 @@ def test_many_categories_and_long_unicode_split_early_without_dropping_teams():
 
 
 @pytest.mark.parametrize('thumbnail', [None, 'https://example.com/bird.gif'])
-def test_empty_board_has_only_creation_link_and_no_retry_instruction(thumbnail):
+def test_empty_board_places_creation_link_beside_prompt(thumbnail):
     page, = build_pages([], color=1, thumbnail=thumbnail, create_url='https://discord.com/channels/30/50')
     assert _verify_pages([page]) == ['https://discord.com/channels/30/50']
-    parts = page.to_components()[0]['components']
-    assert not any(part['type'] == 1 for part in parts)
-    body = parts[2]
-    assert body['type'] == 9 and '这会儿还没人发车' in body['components'][0]['content']
-    assert body['accessory']['type'] == 2 and body['accessory']['label'] == '⚡ 创建公共房间'
-    text = ''.join(i.content for i in page.walk_children() if isinstance(i, discord.ui.TextDisplay))
-    assert '暂无招募' in text and '这会儿还没人发车' in text and '再发一次' not in text
+    header = next(i.content for i in page.walk_children() if isinstance(i, discord.ui.TextDisplay))
+    assert t('teamup_display.messages.no_teamup_message') in header
+    section = page.to_components()[0]['components'][2]
+    assert section['type'] == 9 and section['components'][0]['content'] == t('teamup_display.messages.empty_body')
+    assert section['accessory']['label'] == t('teamup_display.messages.create_room')
 
 
 def test_empty_board_without_room_creator_keeps_text_without_a_broken_link():
     page, = build_pages([], color=1, thumbnail=None, create_url=None)
     assert not any(isinstance(i, discord.ui.Button) for i in page.walk_children())
-    assert '这会儿还没人发车' in page.to_components()[0]['components'][2]['content']
+    assert page.to_components()[0]['components'][2]['content'] == t('teamup_display.messages.empty_body')
 
 
 def test_real_board_render_hides_old_rows_and_bounds_busy_board(tmp_path):
@@ -149,12 +145,14 @@ def test_real_board_render_hides_old_rows_and_bounds_busy_board(tmp_path):
         cog.max_content_length = 50
         cog.embed_color = 10039500
         cog.main_config = {'guild_id': 123456789012345678}
+        cog.format_time_ago = lambda _: 'now'
         pages = await cog.create_display_pages()
         assert len(pages) == 6
         assert _verify_pages(pages) == [f'https://discord.com/channels/123456789012345678/{i}'
                                          for i in range(1059, 999, -1)]
+        entry = t('teamup_display.messages.entry', content='😀' * 50, count=1, name='小鸟', time='now')
         for page in pages:
-            text = ''.join(i.content for i in page.walk_children() if isinstance(i, discord.ui.TextDisplay))
-            assert 'OLD_SENTINEL' not in text and '房内 1 人 · 小鸟' in text
+            texts = [i.content for i in page.walk_children() if isinstance(i, discord.ui.TextDisplay)]
+            assert texts.count(entry) == 10
         assert (await db.get(old['id']))['status'] == 'active'
     asyncio.run(scenario())

@@ -11,8 +11,9 @@ from discord.ext import commands, tasks
 from bot.utils import check_channel_validity, config, fmt_channel, fmt_user
 from bot.utils.components_v2 import clear_legacy_message_payload
 from bot.utils.i18n import t
+from bot.utils.paths import image_path
 from bot.utils.shop_db import ShopDatabaseManager
-from bot.utils.task_helpers import wait_until_ready_or_stop
+from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 
 from .modals import BalanceModifyModal
 from .views import CheckinEmbedView, TransactionHistoryView
@@ -40,14 +41,19 @@ class ShopCog(commands.Cog):
         # Set up checkin panel view
         self.checkin_view = CheckinEmbedView(self, self.bot, self.db, self.conf)
         self.bot.add_view(self.checkin_view)
+        if self.bot.is_ready():
+            await self.on_ready()
         
         # Start daily panel update task
         if not self.update_daily_embeds.is_running():
             self.update_daily_embeds.start()
 
-    def cog_unload(self):
-        if self.update_daily_embeds.is_running():
-            self.update_daily_embeds.cancel()
+    async def cog_unload(self):
+        await cancel_and_wait(self.update_daily_embeds)
+        for view in self.bot.persistent_views:
+            if isinstance(view, CheckinEmbedView) and view.cog is self:
+                view.stop()
+        self._embed_views_recovered = False
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -158,8 +164,7 @@ class ShopCog(commands.Cog):
             logging.error(f"Error recovering embed views: {e}")
 
     def create_checkin_image_file(self) -> discord.File:
-        image_path = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'resources', 'images', 'checkin.png')
-        return discord.File(image_path, filename="checkin.png")
+        return discord.File(image_path('checkin.png'), filename="checkin.png")
 
     async def create_daily_checkin_view(self, date_str: str) -> CheckinEmbedView:
         """Create the daily check-in Components v2 panel."""

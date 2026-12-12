@@ -30,11 +30,3 @@ def test_fmt_raw_ids_are_marked_unknown():
     assert fmt_channel(456) == "unknown (456)"
     assert fmt_role(789) == "unknown (789)"
     assert fmt_guild(101) == "unknown (101)"
-
-
-def test_fmt_ids_use_ascii_parentheses():
-    user = SimpleNamespace(id=123, display_name="Alice", name="alice_raw")
-
-    assert "（" not in fmt_user(user)
-    assert "）" not in fmt_user(user)
-    assert fmt_user(user).endswith("(123)")

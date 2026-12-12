@@ -5,7 +5,16 @@ import discord
 from bot.utils.i18n import t
 from bot.utils.modal_helpers import add_labeled_text_input
 
-from .embeds import EmbedColors
+
+async def _ticket_thread(interaction: discord.Interaction, thread_id: int) -> discord.Thread | None:
+    """Discord can provide the thread on the interaction before the guild cache catches up."""
+    channel = interaction.channel
+    if isinstance(channel, discord.Thread) and channel.id == thread_id:
+        return channel
+    thread = interaction.guild.get_thread(thread_id) if interaction.guild else None
+    if thread is None:
+        await interaction.response.send_message(t('tickets.messages.ticket_thread_not_found'), ephemeral=True)
+    return thread
 
 
 class TicketConfirmModal(discord.ui.Modal):
@@ -35,7 +44,7 @@ class TicketConfirmModal(discord.ui.Modal):
         await interaction.response.defer(ephemeral=True)
 
         # Create the ticket thread
-        await self.cog.create_ticket_thread(interaction, self.type_name, self.type_data)
+        await self.cog.service.create(interaction, self.type_name, self.type_data)
 
 
 class AddUserModal(discord.ui.Modal):
@@ -54,6 +63,9 @@ class AddUserModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
+            thread = await _ticket_thread(interaction, self.thread_id)
+            if thread is None:
+                return
             user_id = int(self.user_input.value)
             user = interaction.guild.get_member(user_id)
 
@@ -64,68 +76,7 @@ class AddUserModal(discord.ui.Modal):
                 )
                 return
 
-            # Check if ticket is closed
-            _, is_closed = await self.cog.db_manager.check_ticket_status(self.thread_id)
-            if is_closed:
-                await interaction.response.send_message(
-                    t('tickets.messages.ticket_closed_no_modify'),
-                    ephemeral=True
-                )
-                return
-
-            # Add user to database
-            success = await self.cog.db_manager.add_ticket_member(
-                self.thread_id, user_id, interaction.user.id
-            )
-
-            if not success:
-                await interaction.response.send_message(
-                    t('tickets.messages.add_user_already_added'),
-                    ephemeral=True
-                )
-                return
-
-            # Add user to thread
-            thread = interaction.guild.get_thread(self.thread_id)
-            if thread:
-                await thread.add_user(user)
-
-            # Create success embed
-            embed = discord.Embed(
-                title=t('tickets.messages.add_user_success_title'),
-                description=t('tickets.messages.add_user_success_content').format(
-                    user=user.mention,
-                    adder=interaction.user.mention
-                ),
-                color=EmbedColors.ADD_USER
-            )
-
-            await interaction.response.send_message(embed=embed)
-
-            # Log action
-            await self.cog.log_ticket_action('add_user', self.thread_id, interaction.user, extra_user=user)
-
-            # Send DM to added user with jump button
-            try:
-                dm_embed = discord.Embed(
-                    title=t('tickets.messages.add_user_dm_title'),
-                    description=t('tickets.messages.add_user_dm_content').format(thread=thread.mention if thread else f"<#{self.thread_id}>"),
-                    color=EmbedColors.ADD_USER
-                )
-
-                # Create jump button view
-                dm_view = discord.ui.View()
-                jump_button = discord.ui.Button(
-                    style=discord.ButtonStyle.link,
-                    label=t('tickets.messages.ticket_jump_button'),
-                    url=f"https://discord.com/channels/{thread.guild.id}/{thread.id}" if thread else f"https://discord.com/channels/{interaction.guild.id}/{self.thread_id}"
-                )
-                dm_view.add_item(jump_button)
-
-                await user.send(embed=dm_embed, view=dm_view)
-            except (discord.Forbidden, discord.HTTPException):
-                pass  # DM failed
-
+            await self.cog.service.add_member(interaction, user, panel_thread=thread)
         except ValueError:
             await interaction.response.send_message(
                 t('tickets.messages.add_user_invalid_id'),
@@ -155,106 +106,10 @@ class CloseTicketModal(discord.ui.Modal):
         )
 
     async def on_submit(self, interaction: discord.Interaction):
-        # Lazy import to break the modals ↔ views cycle: TicketThreadView
-        # lives in .views, which itself imports CloseTicketModal at the
-        # top level. Importing here resolves at first call, after both
-        # modules finish loading.
-        from .views import TicketThreadView
-
         try:
-            reason = self.reason_input.value
-
-            # Check if thread is already archived
-            thread = interaction.guild.get_thread(self.thread_id)
-            if thread and thread.archived:
-                await interaction.response.send_message(
-                    t('tickets.messages.ticket_already_closed'),
-                    ephemeral=True
-                )
-                return
-
-            # Close in database first
-            success = await self.cog.db_manager.close_ticket(
-                self.thread_id, interaction.user.id, reason
-            )
-
-            if not success:
-                await interaction.response.send_message(
-                    t('tickets.messages.ticket_close_stats_error'),
-                    ephemeral=True
-                )
-                return
-
-            # Create close embed (for in-thread display)
-            embed = discord.Embed(
-                title=t('tickets.messages.close_dm_title'),
-                description=t('tickets.messages.close_dm_content').format(
-                    closer=interaction.user.mention,
-                    reason=reason
-                ),
-                color=EmbedColors.CLOSE
-            )
-
-            # Respond to interaction first
-            await interaction.response.send_message(embed=embed)
-
-            # Update the original ticket message to disable all buttons
-            try:
-                # Find the ticket control message
-                ticket_data = await self.cog.db_manager.fetch_ticket(self.thread_id)
-                if ticket_data and ticket_data.get('message_id'):
-                    try:
-                        control_message = await thread.fetch_message(ticket_data['message_id'])
-
-                        # Create disabled view with proper ticket status
-                        disabled_view = await TicketThreadView.create_with_status(self.cog, self.thread_id, "")
-                        for child in disabled_view.children:
-                            child.disabled = True
-
-                        await control_message.edit(view=disabled_view)
-                    except discord.NotFound:
-                        pass  # Message was deleted
-            except Exception as e:
-                logging.error(f"Error disabling buttons after close: {e}")
-
-            # Log action
-            await self.cog.log_ticket_action('close', self.thread_id, interaction.user, reason=reason)
-
-            # Lock and archive the thread after responding
-            if thread:
-                try:
-                    await thread.edit(locked=True, archived=True)
-                except discord.HTTPException as e:
-                    logging.warning(f"Could not archive thread {self.thread_id}: {e}")
-
-            # Send DM to creator
-            ticket_data = await self.cog.db_manager.fetch_ticket(self.thread_id)
-            if ticket_data:
-                creator = interaction.guild.get_member(ticket_data['creator_id'])
-                if creator:
-                    try:
-                        dm_embed = discord.Embed(
-                            title=t('tickets.messages.close_dm_title'),
-                            description=t('tickets.messages.close_dm_content').format(
-                                closer=interaction.user.mention,
-                                reason=reason
-                            ),
-                            color=EmbedColors.CLOSE
-                        )
-
-                        # Create jump button view
-                        dm_view = discord.ui.View()
-                        jump_button = discord.ui.Button(
-                            style=discord.ButtonStyle.link,
-                            label=t('tickets.messages.ticket_jump_button'),
-                            url=f"https://discord.com/channels/{interaction.guild.id}/{self.thread_id}"
-                        )
-                        dm_view.add_item(jump_button)
-
-                        await creator.send(embed=dm_embed, view=dm_view)
-                    except (discord.Forbidden, discord.HTTPException):
-                        pass  # DM failed
-
+            thread = await _ticket_thread(interaction, self.thread_id)
+            if thread is not None:
+                await self.cog.service.close(interaction, self.reason_input.value, panel_thread=thread)
         except Exception as e:
             logging.error(f"Error in CloseTicketModal: {e}")
             # Try to respond if we haven't already
@@ -332,99 +187,31 @@ class TicketTypeModal(discord.ui.Modal):
                            'red': 'r', 'green': 'g', 'blue': 'b'}
             button_color = valid_colors.get(button_color, 'b')
 
-            # Check if editing or creating new.
-            # Pre-refactor this block mutated self.cog.ticket_types in place
-            # then called db_manager.save_config('ticket_types', ...) — a
-            # method that never existed on TicketsDatabaseManager — and
-            # overwrote self.cog.conf with db_manager.get_config()'s 3-field
-            # result, wiping messages / admin_* / channel ids from memory.
-            # The whole command silently failed through discord.py's error
-            # handler. Now: mutate a local type_data dict, persist via the
-            # ticket_types CRUD (single row in DB), then refresh the cache.
-            if self.edit_type and self.edit_type != type_name:
-                # Renaming path
-                if type_name in self.cog.ticket_types:
-                    await interaction.response.send_message(
-                        f"❌ 工单类型 '{type_name}' 已存在",
-                        ephemeral=True
-                    )
-                    return
-
-                old_data = self.cog.ticket_types[self.edit_type]
-                type_data = {
-                    'name': type_name,
-                    'description': description,
-                    'guide': guide,
-                    'button_color': button_color,
-                    'admin_roles': list(old_data.get('admin_roles', [])),
-                    'admin_users': list(old_data.get('admin_users', [])),
-                }
-                ok = await self.cog.db_manager.rename_ticket_type(
-                    self.edit_type, type_name, type_data,
+            if type_name != self.edit_type and type_name in self.cog.ticket_types:
+                await interaction.response.send_message(
+                    f"❌ 工单类型 '{type_name}' 已存在", ephemeral=True,
                 )
-                if not ok:
-                    await interaction.response.send_message(
-                        t('tickets.messages.ticket_type_rename_failure'),
-                        ephemeral=True,
-                    )
-                    return
+                return
 
-                action = "edit"
-                old_name = self.edit_type
+            prior = self.cog.ticket_types.get(self.edit_type, {})
+            type_data = {
+                'name': type_name, 'description': description, 'guide': guide, 'button_color': button_color,
+                'admin_roles': list(prior.get('admin_roles', [])),
+                'admin_users': list(prior.get('admin_users', [])),
+            }
+            if self.edit_type and self.edit_type != type_name:
+                ok = await self.cog.db_manager.rename_ticket_type(self.edit_type, type_name, type_data)
+                error = t('tickets.messages.ticket_type_rename_failure')
             else:
-                # Add or in-place edit (no rename)
-                if not self.edit_type and type_name in self.cog.ticket_types:
-                    await interaction.response.send_message(
-                        f"❌ 工单类型 '{type_name}' 已存在",
-                        ephemeral=True
-                    )
-                    return
-
-                existing_admin_data = {}
-                if self.edit_type:
-                    prior = self.cog.ticket_types.get(self.edit_type, {})
-                    existing_admin_data = {
-                        'admin_roles': list(prior.get('admin_roles', [])),
-                        'admin_users': list(prior.get('admin_users', [])),
-                    }
-
-                type_data = {
-                    'name': type_name,
-                    'description': description,
-                    'guide': guide,
-                    'button_color': button_color,
-                    'admin_roles': existing_admin_data.get('admin_roles', []),
-                    'admin_users': existing_admin_data.get('admin_users', []),
-                }
                 ok = await self.cog.db_manager.upsert_ticket_type(type_name, type_data)
-                if not ok:
-                    await interaction.response.send_message(
-                        t('tickets.messages.ticket_type_upsert_failure'),
-                        ephemeral=True,
-                    )
-                    return
-
-                action = "edit" if self.edit_type else "add"
-                old_name = self.edit_type if self.edit_type else None
+                error = t('tickets.messages.ticket_type_upsert_failure')
+            if not ok:
+                await interaction.response.send_message(error, ephemeral=True)
+                return
 
             await self.cog._refresh_ticket_types()
-
-            # Send success message
-            if action == "add":
-                await interaction.response.send_message(
-                    f"✅ 已添加工单类型: **{type_name}**",
-                    ephemeral=True
-                )
-
-                # TODO: Add logging functionality if needed
-            else:
-                await interaction.response.send_message(
-                    f"✅ 已更新工单类型: **{type_name}**",
-                    ephemeral=True
-                )
-
-                # TODO: Add logging functionality if needed
-
+            message = f"✅ 已更新工单类型: **{type_name}**" if self.edit_type else f"✅ 已添加工单类型: **{type_name}**"
+            await interaction.response.send_message(message, ephemeral=True)
         except Exception as e:
             logging.error(f"Error in TicketTypeModal: {e}")
             await interaction.response.send_message(

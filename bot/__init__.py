@@ -1,6 +1,6 @@
 # bot/__init__.py
 from bot.main import run_bot
 
-__version__ = "2.1.1"
+__version__ = "2.2.0"
 
 __all__ = ['run_bot', '__version__']

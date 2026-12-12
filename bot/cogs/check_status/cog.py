@@ -15,7 +15,7 @@ from discord.ext import commands, tasks
 from bot.utils import CheckStatusDatabaseManager, check_channel_validity, config, fmt_user
 from bot.utils.i18n import t
 from bot.utils.paths import resolve_project_path_string
-from bot.utils.task_helpers import wait_until_ready_or_stop
+from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 
 from .views import MemberPositionView
 
@@ -40,16 +40,16 @@ class CheckStatusCog(commands.Cog):
             main_config.get('room_log_file') or './data/room_activity.log'
         )
 
+    async def cog_load(self):
+        await self.db.initialize_database()
         self.bot.tree.add_command(self.where_is_menu)
         self.check_voice_status_task.start()
 
-    async def cog_load(self):
-        # Table must be built before the 10-minute task fires; see P0-3a notes.
-        await self.db.initialize_database()
-
-    def cog_unload(self):
-        self.check_voice_status_task.cancel()
-        self.bot.tree.remove_command(self.where_is_menu.name, type=self.where_is_menu.type)
+    async def cog_unload(self):
+        await cancel_and_wait(self.check_voice_status_task)
+        menu = self.where_is_menu
+        if self.bot.tree.get_command(menu.name, type=menu.type) is menu:
+            self.bot.tree.remove_command(menu.name, type=menu.type)
 
     @tasks.loop(minutes=10)
     async def check_voice_status_task(self):
@@ -82,14 +82,13 @@ class CheckStatusCog(commands.Cog):
 
     @check_voice_status_task.before_loop
     async def before_check_voice_status_task(self):
+        if not await wait_until_ready_or_stop(
+            self.bot, self.check_voice_status_task, 'CheckStatusCog.check_voice_status_task',
+        ):
+            return
         now = datetime.now()
         next_run = (now + timedelta(minutes=10 - now.minute % 10)).replace(second=0, microsecond=0)
         await asyncio.sleep((next_run - now).total_seconds())
-        await wait_until_ready_or_stop(
-            self.bot,
-            self.check_voice_status_task,
-            'CheckStatusCog.check_voice_status_task',
-        )
 
     @discord.app_commands.command(
         name="print_voice_status",

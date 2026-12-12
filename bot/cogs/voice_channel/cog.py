@@ -8,8 +8,7 @@ from discord.app_commands import locale_str
 from discord.ext import commands, tasks
 
 from bot.utils import VoiceChannelDatabaseManager, check_channel_validity, config, fmt_channel, fmt_user
-from bot.utils.i18n import t
-from bot.utils.task_helpers import wait_until_ready_or_stop
+from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 
 from .modals import AddChannelForm
 from .views import CheckTempChannelView, RoomControlPanelView
@@ -31,12 +30,16 @@ class VoiceStateCog(commands.Cog):
     async def cog_load(self):
         await self.db.initialize_database()
         self.channel_configs = await self.db.list_channel_configs()
+        if self.bot.is_ready():
+            await self.restore_control_panels()
         if not self.cleanup_task.is_running():
             self.cleanup_task.start()
 
-    def cog_unload(self):
-        if self.cleanup_task.is_running():
-            self.cleanup_task.cancel()
+    async def cog_unload(self):
+        await cancel_and_wait(self.cleanup_task)
+        for view in self.bot.persistent_views:
+            if isinstance(view, RoomControlPanelView) and view.db is self.db:
+                view.stop()
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):

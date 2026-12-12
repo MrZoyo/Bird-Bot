@@ -647,9 +647,10 @@ class RoleCog(commands.Cog):
 
         await interaction.followup.send(embed=embed)
 
-    @commands.Cog.listener()
-    async def on_ready(self):
+    async def cog_load(self):
         await self.role_db.initialize_database()
 
+    @commands.Cog.listener()
+    async def on_ready(self):
         for table in ['role_views', 'starsign_views', 'mbti_views', 'gender_views', 'signature_views']:
             await self.load_role_views(table=table)

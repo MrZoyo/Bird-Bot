@@ -28,12 +28,18 @@ def test_shop_balance_checkin_makeup_and_embed_state(tmp_path):
             assert history[0][4] == 40
 
             today = datetime.now().date().isoformat()
-            checkin = await db.record_checkin(42)
-            assert checkin["already_checked_in"] is False
-            assert checkin["last_checkin"] == today
-
-            duplicate = await db.record_checkin(42)
-            assert duplicate["already_checked_in"] is True
+            other = ShopDatabaseManager(db.db_path, config=db.config)
+            try:
+                # Separate connections must agree on which click earned the reward.
+                attempts = await asyncio.gather(
+                    db.record_checkin(42, reward=20),
+                    other.record_checkin(42, reward=20),
+                )
+            finally:
+                await other.close()
+            assert sorted(result["already_checked_in"] for result in attempts) == [False, True]
+            assert all(result["last_checkin"] == today and result["balance"] == 60 for result in attempts)
+            assert await db.get_transaction_count(42) == 2  # one purchase and one reward
             assert await db.get_today_checkin_count(today) == 1
             assert await db.get_today_first_checkin_user(today) == 42
 
@@ -82,5 +88,33 @@ def test_shop_balance_checkin_makeup_and_embed_state(tmp_path):
             assert [embed["id"] for embed in remaining_embeds] == [second_embed_id]
         finally:
             await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_last_makeup_allowance_is_shared_across_connections(tmp_path):
+    async def scenario():
+        # A configurable limit can exceed the five timestamps in the legacy table.
+        config = {"makeup_checkin_limit_per_month": 6}
+        first = ShopDatabaseManager(str(tmp_path / "allowance.db"), config)
+        second = ShopDatabaseManager(first.db_path, config)
+        today = datetime.now().date()
+        dates = [(today - timedelta(days=offset)).isoformat() for offset in range(1, 8)]
+        try:
+            await first.initialize_database()
+            await first.update_user_balance(42, 100)
+            for day in dates[:5]:
+                assert await first.add_makeup_record(42, day)
+            results = await asyncio.gather(
+                first.makeup_checkin(42, dates[5], cost=50),
+                second.makeup_checkin(42, dates[6], cost=50),
+            )
+            assert sorted(results) == ["no_quota", "recorded"]
+            assert await second.get_makeup_count_this_month(42) == 6
+            assert await first.get_user_balance(42) == 50
+            assert await first.get_transaction_count(42) == 1
+        finally:
+            await first.close()
+            await second.close()
 
     asyncio.run(scenario())

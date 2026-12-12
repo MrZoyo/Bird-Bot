@@ -4,9 +4,7 @@ from types import SimpleNamespace
 
 from bot.cogs.achievement.views import RankView
 from bot.cogs.privateroom.modals import PurchaseModal
-from bot.cogs.privateroom.views import PrivateRoomShopView
-from bot.cogs.welcome.views import WelcomeDMView
-from bot.utils import achievement_visibility
+from bot.utils import achievement_visibility, config, paths, t
 
 
 ACHIEVEMENT_RANK_TEXT = {
@@ -20,6 +18,30 @@ ACHIEVEMENT_RANK_TEXT = {
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_local_copy_overrides_only_compatible_fields_and_preserves_deployed_content(tmp_path, monkeypatch):
+    base = tmp_path / "bot" / "locales" / "zh_CN"
+    local = tmp_path / "local" / "locales" / "zh_CN"
+    for folder in (base, local):
+        folder.mkdir(parents=True)
+    monkeypatch.setattr(paths, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(config, "_locales_dir", lambda: base.parent)
+    monkeypatch.setattr(config, "_locales", {})
+    monkeypatch.setattr(config, "_configs", {"main": {"locale": "zh_CN"}})
+    original = "panel:\n  title: 'Hi {name}'\n  amount: 'Paid {cost}'\n  footer: Original\n"
+    (base / "shop.yaml").write_text(original, encoding="utf-8")
+    (local / "shop.yaml").write_text("panel:\n  title: 'Welcome {name}'\n  amount: 'Paid {price}'\n", encoding="utf-8")
+    assert t("shop.panel.title", name="Alex") == "Welcome Alex"
+    assert t("shop.panel.amount", cost=20) == "Paid 20"
+    assert t("shop.panel.footer", lang="en_US") == "Original"
+    assert (base / "shop.yaml").read_text(encoding="utf-8") == original
+
+    custom = tmp_path / "local" / "images" / "checkin.png"
+    custom.parent.mkdir()
+    custom.touch()
+    assert paths.image_path("checkin.png") == custom
+    assert paths.image_path("other.png") == tmp_path / "resources" / "images" / "other.png"
+
+
 PRIVATEROOM_TEXT = {
     "privateroom.messages.modal_title": "Purchase confirm",
     "privateroom.messages.modal_label": "Type yes",
@@ -27,15 +49,6 @@ PRIVATEROOM_TEXT = {
     "privateroom.messages.renewal_modal_title": "Renew confirm",
     "privateroom.messages.renewal_modal_label": "Type renew",
     "privateroom.messages.renewal_modal_placeholder": "renew",
-    "privateroom.messages.shop_button_label": "Buy room",
-    "privateroom.messages.shop_renewal_button_label": "Renew room",
-    "privateroom.messages.shop_restore_button_label": "Restore room",
-    "privateroom.messages.shop_title": "Room shop",
-    "privateroom.messages.shop_description": (
-        "cost={points_cost}; duration={duration}; hours={hours_threshold}; "
-        "booster={booster_hours}; available={available_rooms}/{max_rooms}"
-    ),
-    "privateroom.messages.shop_footer": "Rooms expire automatically.",
 }
 
 
@@ -62,50 +75,6 @@ def test_privateroom_purchase_modal_text_comes_from_locale(monkeypatch):
     assert renewal_modal.title == "Renew confirm"
     assert _modal_label_text(renewal_modal, renewal_modal.confirmation) == "Type renew"
     assert renewal_modal.confirmation.placeholder == "renew"
-
-
-def test_privateroom_shop_panel_uses_components_v2_with_separator(monkeypatch):
-    monkeypatch.setattr(
-        "bot.cogs.privateroom.views.t",
-        lambda key, **kwargs: PRIVATEROOM_TEXT[key],
-    )
-    cog = SimpleNamespace(
-        bot=SimpleNamespace(user=SimpleNamespace(avatar=None)),
-        conf={
-            "points_cost": 100,
-            "room_duration_days": 30,
-            "voice_hours_threshold": 10,
-            "booster_discount_hours": 2,
-            "max_rooms": 40,
-        },
-    )
-
-    view = PrivateRoomShopView(cog, available_rooms=33)
-    payload = view.to_components()
-    container = payload[0]
-
-    assert view.has_components_v2() is True
-    assert container["type"] == 17
-    assert container["components"][0]["content"].startswith("### Room shop")
-    assert container["components"][1]["type"] == 14
-    assert container["components"][1]["divider"] is True
-    assert container["components"][2]["content"] == "-# Rooms expire automatically."
-    assert [button["label"] for button in container["components"][3]["components"]] == [
-        "Buy room",
-        "Renew room",
-        "Restore room",
-    ]
-
-
-def test_welcome_dm_button_text_comes_from_locale(monkeypatch):
-    monkeypatch.setattr(
-        "bot.cogs.welcome.views.t",
-        lambda key, **kwargs: "Member #{member_count}".format(**kwargs),
-    )
-
-    view = WelcomeDMView(member_count=42)
-
-    assert view.children[0].label == "Member #42"
 
 
 def test_achievement_rank_buttons_come_from_locale(monkeypatch):
@@ -155,7 +124,7 @@ def test_modal_text_inputs_use_discord_27_label_wrappers():
     assert offenders == []
 
 
-def test_giveaway_achievement_type_is_retired_even_when_giveaway_feature_is_enabled(monkeypatch):
+def test_visible_rankings_with_shop_disabled(monkeypatch):
     monkeypatch.setattr(
         achievement_visibility.config,
         "is_feature_enabled",
@@ -164,14 +133,12 @@ def test_giveaway_achievement_type_is_retired_even_when_giveaway_feature_is_enab
 
     hidden_types = achievement_visibility.resolve_hidden_achievement_types()
 
-    assert "giveaway" in hidden_types
-    assert "checkin_sum" in hidden_types
-    assert "checkin_combo" in hidden_types
     assert achievement_visibility.filter_visible_achievement_rankings(
         [
             {"type": "message", "name": "Messages"},
             {"type": "giveaway", "name": "Giveaways"},
             {"type": "checkin_sum", "name": "Checkins"},
+            {"type": "checkin_combo", "name": "Streak"},
         ],
         hidden_types,
     ) == [

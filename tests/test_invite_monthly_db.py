@@ -89,9 +89,13 @@ def test_opening_balance_imported_once_and_october_only_contains_new_credits(tmp
     asyncio.run(scenario())
 
 
-def test_monthly_ledger_failure_rolls_back_lifetime_attribution(tmp_path, monkeypatch):
+@pytest.mark.parametrize('ledger, pooled', [
+    ('invite_monthly_credits', False),
+    ('invite_pending_rewards', False),
+    ('invite_pending_rewards', True),
+])
+def test_ledger_failure_rolls_back_attribution_counts_and_rewards(tmp_path, ledger, pooled):
     async def scenario():
-        from bot.utils import invite_guard_db
         path = str(tmp_path / 'invite.db')
         db = InviteGuardDatabaseManager(path)
         monthly = InviteMonthlyDatabaseManager(path)
@@ -99,15 +103,23 @@ def test_monthly_ledger_failure_rolls_back_lifetime_attribution(tmp_path, monkey
         await monthly.ensure_tracking(123, SEPTEMBER, BERLIN)
         await db.record_member_join(123, 200, SEPTEMBER.isoformat())
 
-        async def fail(*args):
-            raise RuntimeError('ledger unavailable')
-
-        monkeypatch.setattr(invite_guard_db, 'record_monthly_credit', fail)
-        with pytest.raises(RuntimeError):
-            await db.attribute_member(123, 200, 100, 'a', SEPTEMBER.isoformat())
+        async with connect_database(path) as connection:
+            await connection.execute(f"""
+                CREATE TRIGGER reject_credit BEFORE INSERT ON {ledger} WHEN NEW.inviter_id=100
+                BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END
+            """)
+            await connection.commit()
+        # sqlite3 and SQLCipher expose different IntegrityError classes.
+        with pytest.raises(Exception, match='ledger unavailable'):
+            if pooled:
+                await db.pool_attribute_members(123, [200, 201], [(101, 'b', 1), (100, 'a', 1)],
+                                                SEPTEMBER.isoformat(), reward_points_per_invite=60)
+            else:
+                await db.attribute_member(123, 200, 100, 'a', SEPTEMBER.isoformat(), reward_points_per_invite=60)
         assert (await db.get_user(123, 200))['attribution_locked'] == 0
         assert await db.get_user(123, 100) is None
         assert await monthly.get_leaderboard(123, '2026-09', BERLIN) == []
+        assert await db.pending_rewards(123) == []
 
     asyncio.run(scenario())
 

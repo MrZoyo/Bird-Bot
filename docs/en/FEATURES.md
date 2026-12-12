@@ -150,6 +150,8 @@ ShopCog provides a point balance, transaction history, daily check-in, and makeu
 
 The example config awards 10 points for a daily check-in, charges 50 points per makeup check-in, and permits three makeup check-ins per month. Deployments can change all three values. Makeup validation prevents dates before the first manual check-in and recalculates streak data after a successful write.
 
+Each user can check in once per local date. Makeup confirmation rechecks the date, monthly allowance, and balance. The record, streak, allowance and points transaction commit together. Retrying after a failed write or submitting two forms for the same date results in at most one charge.
+
 Panel refresh is retry-safe: transient Discord HTTP or permission failures keep a panel active, while a confirmed missing channel or message deactivates it. Daily state advances only after Discord accepts the panel edit.
 
 | Command | Purpose |
@@ -192,7 +194,11 @@ Boosters receive 30 extra voice hours by default when calculating purchase and r
 
 The example config grants 31 days for a purchase, allows renewal during the final seven days, and extends a renewal by 31 days. A normal renewal extends from the stored `end_date`; a stale active room whose date has already passed extends from the current time, so the user is not charged for elapsed days.
 
-Users can restore saved room settings when the recorded room is missing. Administrators can initialize the shop, inspect rooms, repair expiry state, reset setup, and block a user from the feature.
+Room registration, payment and the ledger entry commit together. The bot rechecks capacity and funds after Discord creates the channel. If checkout fails, the bot tries to delete that new channel. If cleanup also fails, it logs the room and owner for manual review.
+
+Free recovery preserves the original expiry. It requires an active, unexpired term and confirmation from Discord that the old channel is gone. Cache misses, permission failures and network errors do not authorize a replacement. Administrators must review older inactive records because some reflect revoked access. Recovery cannot restore deleted chat history.
+
+Renewal confirmation applies to the quoted room and expiry. The new expiry, debit and ledger entry commit together. Receipts show the saved date. Cleanup rechecks the room and expiry before deletion and retries transient failures on the next scan.
 
 | Command | Purpose |
 | --- | --- |
@@ -201,7 +207,7 @@ Users can restore saved room settings when the recorded room is missing. Adminis
 | `/privateroom_reset` | After confirmation, delete the room category, its channels, shop messages and room records |
 | `/privateroom_fix <user> <days>` | Set the remaining validity of an active room |
 | `/privateroom_list` | List active rooms |
-| `/privateroom_ban <user>` | Block a user from private-room operations |
+| `/privateroom_ban <user>` | Revoke the current room and remaining term. Future purchases remain available |
 
 ## Tickets and moderation
 
@@ -212,11 +218,15 @@ Config: `bot/config/tickets.yaml`
 
 TicketsCog uses private Discord threads. Ticket types, panel locations, thread records, and type-specific administrators live in SQLite; `tickets.yaml` supplies the global role and user administrator lists.
 
-The cog provides modal confirmation, pending/accepted/closed states, automatic administrator membership, DM notifications with jump links, persistent controls, statistics, and startup cleanup for missing Discord threads. DM failures do not stop ticket creation or closure.
+The cog provides modal confirmation, pending/accepted/closed states, automatic administrator membership, DM notifications with jump links, persistent controls, and statistics. DM failures do not stop ticket creation or closure.
+
+Claiming a ticket requires global or matching ticket-type admin rights. Only one claim can succeed. Participants can add collaborators and use the original panel to close a ticket. The `/tickets_close` command requires admin rights. If Discord explicitly rejects an addition, the bot releases the new membership record so the user can retry. Check actual membership after a timeout or server error.
 
 Startup recovery selects only tickets marked open in the database. Closed records do not enter its count, message-update queue, or batch delays. Within one cog instance, repeated or concurrent ready events preserve completed recovery work and retry failed operations. Logs distinguish registered views from successful message updates.
 
-If an open ticket is missing from the startup cache, recovery queries Discord for that thread. Archived threads are skipped without changing their database status; failed lookups remain eligible for retry. Closed tickets never enter this fallback lookup.
+At startup the bot registers buttons on existing open tickets before looking up uncached threads by ID. Archived threads stay open and their messages remain untouched. Their original buttons work when the thread is unarchived. Failed lookups, including a 404, leave the ticket open for another attempt on the next READY event. Existing tickets recover even when the main panel is unavailable.
+
+When Discord reports a private thread deletion in the configured guild, the bot closes the open ticket matching both the thread and its parent channel. It records `thread_deleted` as the reason and preserves any earlier manual closure. Deletions missed while the bot was offline can leave tickets in the open count pending review.
 
 Administrators can still use `/tickets_refresh_buttons` to repair open and closed ticket controls. This covers an interrupted closure where the database is already closed but the Discord button update failed. The command skips archived or unavailable threads and disables every button on closed tickets; it does not reopen them. Startup recovery does not reopen or remove closed history.
 
@@ -245,6 +255,8 @@ Config: `bot/config/ban.yaml`
 
 BanCog provides permanent bans, scheduled temporary bans, Discord timeouts, and an optional automatic defense against unauthorized `@everyone` spam. It persists active temporary bans, restores their timers after restart, records moderator actions, and sends configurable notifications.
 
+A replacement ban issued by the bot supersedes the earlier timer. If the guild is temporarily unavailable, the bot keeps the record for a later scan. A moderator receives a warning if a manual ban succeeds but the bot cannot save the deadline. After an unban request fails, check Discord and the audit log before acting. A later sanction may belong to another moderator.
+
 Feature access uses the role and user lists in `ban.yaml`. The notification channel and temporary-ban return link can be updated through commands. Durations accept values such as `30m`, `12h`, `7d`, and `2w`; Discord limits timeouts to 28 days. Spam defense is disabled by default. Its example duration is one day, and it deletes the previous hour of message history. Older `delete_message_days` settings remain compatible. The defense exempts the guild owner, Discord administrators, configured Ban administrators, and members who can send messages in `main.admin_channel_id`. Temporary-ban DMs remind users who clicked a malicious advertisement to enable multi-factor authentication before rejoining.
 
 | Command | Purpose |
@@ -272,11 +284,13 @@ InviteGuardCog combines invite cleanup with an invite leaderboard. The cleanup t
 
 The leaderboard compares cached and current Discord invite `uses` values when members join. It stores inviter totals, member attribution locks, join/leave counts, and invite-link metadata. Rejoins do not grant another reward.
 
-Joins settle in a short batch window. When the total invite-use delta matches the batch size, the cog credits each inviter; multi-invite batches use `pooled_count`. Mismatched, ignored, self-invite, or otherwise unreliable batches become ambiguous and award no points. The invite cache lock prevents the five-minute background sync from consuming deltas during settlement.
+Joins settle in a short batch window. Scheduled and manual refreshes fill in missing invite counts and preserve pending changes for known codes. After a lookup failure the next successful refresh establishes a starting point for later joins. A single matching code gives per-member attribution. Multiple eligible codes with matching totals add to each inviter's `pooled_count`. Unreliable attribution earns no points.
+
+Attribution and pending reward amounts commit together. The next settlement, scheduled leaderboard refresh or restart retries outstanding payments using a unique transaction key. Upgrades do not pay out historical counts. The brief queue before attribution lives in memory. A failed DM after payment cannot cause another credit.
 
 Successful attribution can credit Shop points even while ShopCog is disabled; the data remains available when ShopCog is enabled again. With a valid leaderboard panel, the cog can DM each rewarded inviter a summary, image, and direct panel link. DM or image failures never roll back attribution or points.
 
-The same panel shows the lifetime leaderboard above the current month's top ten, separated by a divider. The update line also names the previous month's settled champion. Both rankings exclude bots and break equal invite totals by ascending user ID.
+The same panel shows the lifetime leaderboard above the current month's top ten. The update line names the previous month's champion. Both rankings exclude bots. Ties favor the member who reached the total first, then the lower user ID.
 
 Monthly accounting uses the IANA zone in `monthly_timezone`, defaulting to `Europe/Berlin`. First activation imports existing lifetime totals into the activation month once. Subsequent single and pooled attribution records monthly credits in the same transaction as lifetime counts, using attribution time to determine the calendar month. The opening month and import state survive restarts; changing the zone later requires a separate migration.
 
@@ -365,9 +379,9 @@ CheckStatusCog samples aggregate voice activity every ten minutes and stores the
 Feature key: `backup`
 Config: none beyond `main.yaml`
 
-BackupCog copies the configured SQLite database at 00:00, 06:00, 12:00, and 18:00 in the host's local time. It keeps the latest 20 files in `backup/db_backup/`; manual backups go to `backup/db_backup_manual/` and use the same limit.
+BackupCog takes snapshots every six hours, starting on the next six-hour boundary in the host's local time. Automatic and manual backups keep the last 20 matching snapshots in `backup/db_backup/` and `backup/db_backup_manual/` respectively.
 
-SQLCipher databases remain encrypted because backup files are direct copies. Keep the matching key file in a separate protected backup.
+Both paths use SQLite online backup and include committed WAL changes. Each snapshot is reopened and checked for integrity before publication. SQLCipher deployments encrypt the snapshot with the same key. Keep a separate protected copy of the key.
 
 | Command | Purpose |
 | --- | --- |

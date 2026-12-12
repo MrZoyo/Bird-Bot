@@ -1,12 +1,16 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import aiosqlite
 
 from bot.cogs.backup import cog as backup_cog
 from bot.cogs.backup.cog import BackupCog
 from bot.cogs.check_status import cog as checkstatus_cog
 from bot.cogs.check_status import views as checkstatus_views
 from bot.cogs.check_status.cog import CheckStatusCog
+from bot.utils.db_connect import connect_database
 
 
 CHECKSTATUS_TEXT = {
@@ -182,25 +186,56 @@ def test_check_log_reads_requested_log_type_tail(monkeypatch, tmp_path):
     asyncio.run(scenario())
 
 
-def test_backup_now_invokes_manual_backup_before_response(monkeypatch):
+def test_manual_and_scheduled_backups_publish_valid_snapshots_and_rotate_only_their_own(tmp_path, monkeypatch):
+    for name in ("KEY", "KEY_FILE", "REQUIRE_ENCRYPTION", "CREATE_KEY_FILE"):
+        monkeypatch.delenv(f"DCGSH_DB_{name}", raising=False)
+    source = tmp_path / "source.db"
+    monkeypatch.setattr(backup_cog.config, "get_config", lambda: {"db_path": source})
+    monkeypatch.setattr(backup_cog, "project_path", tmp_path.joinpath)
+    monkeypatch.setattr(backup_cog, "check_channel_validity", AsyncMock(return_value=True))
+    monkeypatch.setattr(backup_cog, "t", lambda key: key)
+
     async def scenario():
-        async def check_channel_validity(interaction):
-            return True
+        cog = BackupCog(SimpleNamespace(wait_until_ready=AsyncMock()))
+        cog.file_limit = 1
+        folder = cog.backup_folder_manual
+        folder.mkdir(parents=True)
+        old = folder / "database_20250102_123456.db"
+        protected = folder / "plain-before-encryption.db"
+        protected.write_bytes(b"keep")
+        old.write_bytes(b"last known good")
 
-        monkeypatch.setattr(backup_cog, "check_channel_validity", check_channel_validity)
+        async with connect_database(source) as db:
+            await db.execute("CREATE TABLE sample (v INTEGER)")
+            await db.commit()
+        execute = aiosqlite.Connection.execute_fetchall
+
+        async def fail_integrity_check(db, sql, *args):
+            if sql == "PRAGMA integrity_check":
+                return [("corrupt",)]
+            return await execute(db, sql, *args)
+
         events = []
+        with patch.object(aiosqlite.Connection, "execute_fetchall", fail_integrity_check):
+            await BackupCog.backup_now.callback(cog, FakeInteraction(events=events))
+        assert events == [("defer", True), ("followup", "backup.failed")]
+        assert set(folder.iterdir()) == {old, protected}
 
-        async def backup_database(*, manual=False):
-            events.append(("backup", manual))
+        events.clear()
+        await BackupCog.backup_now.callback(cog, FakeInteraction(events=events))
+        assert events == [("defer", True), ("followup", "backup.created")]
+        [snapshot] = folder.glob("database_*.db")
+        assert protected.read_bytes() == b"keep"
+        async with connect_database(snapshot) as restored:
+            assert await restored.execute_fetchall("SELECT * FROM sample") == []
 
-        cog = SimpleNamespace(backup_database=backup_database)
-        interaction = FakeInteraction(events=events)
-
-        await BackupCog.backup_now.callback(cog, interaction)
-
-        assert events == [
-            ("backup", True),
-            ("response", "Database backup created"),
-        ]
+        await cog.cog_load()
+        try:
+            assert await cog.backup_database()
+            assert len(list(cog.backup_folder.glob("*.db"))) == 1
+            assert snapshot.is_file()
+        finally:
+            await cog.cog_unload()
+        assert cog.backup_database.get_task().done()
 
     asyncio.run(scenario())

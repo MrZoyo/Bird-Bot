@@ -7,6 +7,25 @@
 
 This file preserves the release notes that previously lived at the bottom of `README.md`. Entries describe the code at the time of each release; current runtime behavior is documented in [FEATURES.md](FEATURES.md).
 
+## 2.2.0 — 2026-12-12
+
+### Tickets and moderation
+
+- Restore open tickets by thread ID. Archived private threads and failed lookups leave tickets open. A matching thread deletion event closes only tickets that are still open.
+- Accept only one claim when moderators handle a ticket concurrently. A rejected request to add a collaborator can be retried after permissions are fixed.
+- Check the current temporary ban and its deadline before acting. A replacement ban issued by this bot supersedes the earlier timer. If Discord accepts a manual temporary ban but its deadline cannot be saved, the moderator receives an explicit warning.
+
+### Points and private rooms
+
+- Commit check-ins, make-up check-ins, room purchases and renewals with their point transactions. If checkout fails, the bot tries to remove the channel it just created. Recovered rooms keep their original expiry date. Expiry scans skip renewed rooms.
+- Refresh invite links and use counts without consuming pending uses of known links when the leaderboard updates. InviteGuard v4 saves pending rewards at attribution time and retries payments across restarts without crediting the same reward twice.
+
+### Maintenance and upgrade
+
+- Separate invite accounting from leaderboard rendering and moderation timers from command handling. Room purchases and renewals share one quote builder. Ticket buttons and slash commands share the same service while retaining their permission rules.
+- Verify online SQLite and SQLCipher backups before rotating older snapshots. Preserve registered Discord commands if an enabled cog fails to load. Support per-server overrides in `local/locales/` and `local/images/`.
+- Upgrading from 2.1.1 requires no new dependencies. [Rehearse the migration](../DEPLOYMENT.md) on a backup copy. Historical invite counts generate no payouts. Keep the `invite_pending_rewards` table on rollback so the next upgrade can retry pending payments.
+
 ## 2.1.1 — 2026-12-12
 
 - Add Firefly (`#C1FA70` → `#35E887`) to the gradient name pass. Current pass holders can switch for free without changing the expiry date.

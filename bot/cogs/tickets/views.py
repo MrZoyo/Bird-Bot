@@ -71,7 +71,6 @@ class TicketCreateView(discord.ui.LayoutView):
     async def create_ticket_callback(self, interaction: discord.Interaction, type_name: str):
         """Handle ticket creation button click"""
         try:
-            user_id = interaction.user.id
             type_data = self.ticket_types[type_name]
 
             # Show confirmation modal
@@ -121,81 +120,13 @@ class TicketThreadView(discord.ui.View):
         close_button.callback = self.close_callback
         self.add_item(close_button)
 
-    @classmethod
-    async def create_with_status(cls, cog, thread_id: int, type_name: str):
-        """Create a TicketThreadView with proper ticket status from database"""
-        ticket_data = await cog.db_manager.fetch_ticket(thread_id)
-        is_accepted = ticket_data.get('is_accepted', False) if ticket_data else False
-        return cls(cog, thread_id, type_name, is_accepted)
-
     async def accept_callback(self, interaction: discord.Interaction):
-        """Handle ticket acceptance"""
         try:
-            if not await self.cog.is_admin_for_type(interaction.user, self.type_name):
-                await interaction.response.send_message(
-                    t('tickets.messages.ticket_admin_only'),
-                    ephemeral=True
-                )
-                return
-
-            success = await self.cog.db_manager.accept_ticket(self.thread_id, interaction.user.id)
-            if not success:
-                await interaction.response.send_message(
-                    t('tickets.messages.ticket_already_accepted'),
-                    ephemeral=True
-                )
-                return
-
-            # Create accepted embed
-            embed = discord.Embed(
-                title=t('tickets.messages.ticket_accepted_title'),
-                description=t('tickets.messages.ticket_accepted_content').format(user=interaction.user.mention),
-                color=EmbedColors.ACCEPT
-            )
-
-            # Update view to disable accept button
-            new_view = TicketThreadView(self.cog, self.thread_id, self.type_name, is_accepted=True)
-
-            # Register the updated view for persistence
-            self.cog.bot.add_view(new_view)
-
-            await interaction.response.edit_message(view=new_view)
-            await interaction.followup.send(embed=embed)
-
-            # Log to info channel
-            await self.cog.log_ticket_action('accept', self.thread_id, interaction.user)
-
-            # Send DM to creator
-            ticket_data = await self.cog.db_manager.fetch_ticket(self.thread_id)
-            if ticket_data:
-                creator = interaction.guild.get_member(ticket_data['creator_id'])
-                if creator:
-                    try:
-                        dm_embed = discord.Embed(
-                            title=t('tickets.messages.ticket_accepted_dm_title'),
-                            description=t('tickets.messages.ticket_accepted_dm_content').format(user=interaction.user.mention),
-                            color=EmbedColors.ACCEPT
-                        )
-
-                        # Create jump button view
-                        dm_view = discord.ui.View()
-                        jump_button = discord.ui.Button(
-                            style=discord.ButtonStyle.link,
-                            label=t('tickets.messages.ticket_jump_button'),
-                            url=f"https://discord.com/channels/{interaction.guild.id}/{self.thread_id}"
-                        )
-                        dm_view.add_item(jump_button)
-
-                        await creator.send(embed=dm_embed, view=dm_view)
-                    except (discord.Forbidden, discord.HTTPException):
-                        pass  # DM failed, continue
-
-        except Exception as e:
-            logging.error(f"Error in accept_callback: {e}")
-            await interaction.response.send_message(
-                t('tickets.messages.ticket_accept_get_info_error'),
-                ephemeral=True
-            )
+            await self.cog.service.accept(interaction, panel=self)
+        except Exception:
+            logging.exception("Could not accept ticket")
+            if not interaction.response.is_done():
+                await interaction.response.send_message(t('tickets.messages.ticket_accept_get_info_error'), ephemeral=True)
 
     async def add_user_callback(self, interaction: discord.Interaction):
         """Handle add user button"""
@@ -255,42 +186,8 @@ class AdminTypeSelectView(discord.ui.View):
             await interaction.followup.send(t('tickets.messages.target_not_found'), ephemeral=True)
             return
 
-        if selected_type == "global":
-            if self.action_type == 'add':
-                success = await self.cog.add_global_admin(
-                    self.target_type,
-                    self.target_id,
-                    interaction
-                )
-            else:
-                success = await self.cog.remove_global_admin(
-                    self.target_type,
-                    self.target_id,
-                    interaction
-                )
-        else:
-            if self.action_type == 'add':
-                success = await self.cog.add_type_admin(
-                    selected_type,
-                    self.target_type,
-                    self.target_id,
-                    interaction
-                )
-            else:
-                success = await self.cog.remove_type_admin(
-                    selected_type,
-                    self.target_type,
-                    self.target_id,
-                    interaction
-                )
-
-        await self.cog.handle_admin_change_response(
-            success,
-            self.action_type,
-            self.target_type,
-            target,
-            selected_type,
-            interaction
+        await self.cog.change_admin(
+            interaction, target, action=self.action_type, kind=self.target_type, ticket_type=selected_type,
         )
 
 
@@ -346,10 +243,6 @@ class DeleteConfirmView(discord.ui.View):
     @discord.ui.button(label="确认删除", style=discord.ButtonStyle.danger, emoji="🗑️")
     async def confirm_delete(self, interaction: discord.Interaction, button: discord.ui.Button):
         try:
-            # Remove from the ticket_types table (DB is authoritative
-            # now, P2-5). Same pattern as the add/edit path — no more
-            # broken save_config('ticket_types', ...) / self.conf
-            # clobber from get_config().
             if self.type_name in self.cog.ticket_types:
                 ok = await self.cog.db_manager.remove_ticket_type(self.type_name)
                 if not ok:
@@ -365,7 +258,6 @@ class DeleteConfirmView(discord.ui.View):
                     ephemeral=True
                 )
 
-                # TODO: Add logging functionality if needed
             else:
                 await interaction.response.send_message(
                     f"❌ 工单类型 '{self.type_name}' 不存在",

@@ -1,14 +1,23 @@
 import asyncio
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import aiosqlite
 
-from .db_connect import connect_database
 from .db_lifecycle import BaseDatabaseManager
 from .schema_migrations import SchemaMigration, add_column_if_missing, apply_schema_migrations
+
+
+class InsufficientBalance(Exception):
+    """A conditional debit failed. The surrounding transaction must roll back."""
+
+    def __init__(self, balance: int):
+        self.balance = balance
+        super().__init__("Insufficient balance")
 
 
 class ShopDatabaseManager(BaseDatabaseManager):
@@ -19,8 +28,21 @@ class ShopDatabaseManager(BaseDatabaseManager):
         self._persistent_connection: Optional[aiosqlite.Connection] = None
         self._persistent_connection_lock = asyncio.Lock()
 
+    @asynccontextmanager
+    async def write_transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Serialize short database writes. Let exceptions escape to roll back all changes."""
+        async with self._get_persistent_connection_lock():
+            db = await self._get_persistent_connection()
+            try:
+                await self._execute_on_connection(db, 'BEGIN IMMEDIATE')
+                yield db
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+
+    @staticmethod
     async def _execute_on_connection(
-        self,
         db: aiosqlite.Connection,
         sql: str,
         parameters: Tuple[Any, ...] = (),
@@ -238,78 +260,61 @@ class ShopDatabaseManager(BaseDatabaseManager):
             "max_streak": result[2]
         }
 
-    async def record_checkin(self, user_id: int) -> dict:
-        """Record a check-in for the user and update streak information."""
-        today_date = datetime.now().date()
-        today = today_date.isoformat()
+    async def _has_checkin(self, db: aiosqlite.Connection, user_id: int, checkin_date: str) -> bool:
+        # The surrounding BEGIN IMMEDIATE serializes this read with the insert,
+        # including across managers using different connections.
+        return await self._fetchone_on_connection(
+            db, "SELECT 1 FROM shop_checkin_records WHERE user_id = ? AND checkin_date = ?",
+            (user_id, checkin_date),
+        ) is not None
 
-        async with self._get_persistent_connection_lock():
-            db = await self._get_persistent_connection()
-            try:
-                status_row = await self._fetchone_on_connection(
-                    db,
-                    'SELECT last_checkin, streak, max_streak '
-                    'FROM shop_user_checkin WHERE user_id = ?',
-                    (user_id,),
+    async def record_checkin(self, user_id: int, *, reward: int | None = None) -> dict:
+        """Save the daily check-in and optional reward as one local-day transaction."""
+        if reward is not None and reward < 0:
+            raise ValueError("Invalid daily reward")
+        async with self.write_transaction() as db:
+            now = datetime.now()
+            today = now.date().isoformat()
+            status = await self._fetchone_on_connection(
+                db, "SELECT last_checkin, streak, max_streak FROM shop_user_checkin WHERE user_id = ?", (user_id,),
+            )
+            last, streak, best = status or (None, 0, 0)
+            last_date = datetime.fromisoformat(last).date() if last else None
+            if last_date == now.date() or await self._has_checkin(db, user_id, today):
+                row = await self._fetchone_on_connection(
+                    db, "SELECT balance FROM shop_user_balance WHERE user_id = ?", (user_id,),
                 )
-                if status_row is None:
-                    last_checkin = None
-                    streak = 0
-                    max_streak = 0
-                else:
-                    last_checkin = status_row[0]
-                    streak = status_row[1]
-                    max_streak = status_row[2]
-
-                if last_checkin:
-                    last_date = datetime.fromisoformat(last_checkin).date()
-
-                    if last_date == today_date:
-                        return {
-                            "already_checked_in": True,
-                            "last_checkin": last_checkin,
-                            "streak": streak,
-                            "max_streak": max_streak
-                        }
-
-                    if today_date - last_date <= timedelta(days=1):
-                        streak += 1
-                        max_streak = max(streak, max_streak)
-                    else:
-                        streak = 1
-                else:
-                    streak = 1
-                    max_streak = 1
-
-                await self._execute_on_connection(db, '''
-                    INSERT INTO shop_user_checkin (
-                        user_id, last_checkin, streak, max_streak
-                    )
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(user_id) DO UPDATE SET
-                        last_checkin = ?,
-                        streak = ?,
-                        max_streak = ?
-                ''', (user_id, today, streak, max_streak, today, streak, max_streak))
-
-                now_timestamp = datetime.now().isoformat()
-                await self._execute_on_connection(db, '''
-                    INSERT OR IGNORE INTO shop_checkin_records (
-                        user_id, checkin_date, checkin_timestamp, is_makeup
-                    )
-                    VALUES (?, ?, ?, ?)
-                ''', (user_id, today, now_timestamp, 0))
-
-                await db.commit()
                 return {
-                    "already_checked_in": False,
-                    "last_checkin": today,
-                    "streak": streak,
-                    "max_streak": max_streak
+                    "already_checked_in": True, "last_checkin": today,
+                    "streak": streak, "max_streak": best, "balance": row[0] if row else 0,
                 }
-            except Exception:
-                await db.rollback()
-                raise
+
+            streak = streak + 1 if last_date == now.date() - timedelta(days=1) else 1
+            best = max(best, streak)
+            await self._execute_on_connection(
+                db,
+                "INSERT INTO shop_checkin_records (user_id, checkin_date, checkin_timestamp, is_makeup) "
+                "VALUES (?, ?, ?, 0)",
+                (user_id, today, now.isoformat()),
+            )
+            await self._execute_on_connection(db, """
+                INSERT INTO shop_user_checkin (user_id, last_checkin, streak, max_streak)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    last_checkin = excluded.last_checkin,
+                    streak = excluded.streak,
+                    max_streak = excluded.max_streak
+            """, (user_id, today, streak, best))
+            result = {
+                "already_checked_in": False, "last_checkin": today,
+                "streak": streak, "max_streak": best,
+            }
+            if reward is not None:
+                result["balance"] = await self.apply_balance_change(
+                    db, user_id, reward, "checkin", user_id, f"Daily check-in (streak: {streak})",
+                    idempotency_key=f"checkin:{user_id}:{today}",
+                )
+            return result
 
     async def record_transaction(
         self,
@@ -331,6 +336,49 @@ class ShopDatabaseManager(BaseDatabaseManager):
             (user_id, timestamp, operation_type, amount, new_balance, operator_id, note),
         )
 
+    @staticmethod
+    async def apply_balance_change(
+        db: aiosqlite.Connection,
+        user_id: int,
+        amount: int,
+        operation_type: str,
+        operator_id: int,
+        note: str | None = None,
+        *,
+        idempotency_key: str | None = None,
+        allow_overdraft: bool = False,
+    ) -> int:
+        """Write one ledger entry in the caller's transaction.
+
+        The caller must roll back on any error, including InsufficientBalance
+        or a duplicate key, so related purchases cannot commit without payment.
+        """
+        if not db.in_transaction:
+            raise RuntimeError("Balance changes require an open transaction")
+        await ShopDatabaseManager._execute_on_connection(
+            db,
+            "INSERT INTO shop_user_balance (user_id, balance) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
+            (user_id,),
+        )
+        async with db.execute(
+            "UPDATE shop_user_balance SET balance = balance + ? WHERE user_id = ? AND (? OR balance >= ?)",
+            (amount, user_id, allow_overdraft or amount >= 0, -amount),
+        ) as cursor:
+            changed = cursor.rowcount
+        async with db.execute("SELECT balance FROM shop_user_balance WHERE user_id = ?", (user_id,)) as cursor:
+            (balance,) = await cursor.fetchone()
+        if changed != 1:
+            raise InsufficientBalance(balance)
+        async with db.execute(
+            """INSERT INTO shop_transactions
+               (user_id, timestamp, operation_type, amount, new_balance, operator_id, note, idempotency_key)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (user_id, datetime.now().isoformat(), operation_type, amount, balance, operator_id, note, idempotency_key),
+        ) as cursor:
+            if cursor.rowcount != 1:
+                raise RuntimeError("Balance change was not recorded")
+        return balance
+
     async def update_user_balance_with_record(
         self,
         user_id: int,
@@ -340,69 +388,23 @@ class ShopDatabaseManager(BaseDatabaseManager):
         note: str = None,
         *,
         idempotency_key: str | None = None,
-    ):
+    ) -> int:
         """Update balance and history atomically, optionally once per reward key."""
-        async with self._get_persistent_connection_lock():
-            db = await self._get_persistent_connection()
-            try:
-                await db.execute('BEGIN IMMEDIATE')
-                if idempotency_key is not None:
-                    previous = await self._fetchone_on_connection(
-                        db,
-                        'SELECT user_id, amount, operation_type, new_balance FROM shop_transactions WHERE idempotency_key=?',
-                        (idempotency_key,),
-                    )
-                    if previous:
-                        if previous[:3] != (user_id, amount, operation_type):
-                            raise ValueError('Reward key reused for a different transaction')
-                        await db.rollback()
-                        return previous[3]
-                await self._execute_on_connection(
+        async with self.write_transaction() as db:
+            if idempotency_key is not None:
+                previous = await self._fetchone_on_connection(
                     db,
-                    'INSERT OR IGNORE INTO shop_user_balance (user_id, balance) '
-                    'VALUES (?, ?)',
-                    (user_id, 0),
+                    'SELECT user_id, amount, operation_type, new_balance FROM shop_transactions WHERE idempotency_key=?',
+                    (idempotency_key,),
                 )
-                await self._execute_on_connection(
-                    db,
-                    'UPDATE shop_user_balance SET balance = balance + ? '
-                    'WHERE user_id = ?',
-                    (amount, user_id),
-                )
-                balance_row = await self._fetchone_on_connection(
-                    db,
-                    'SELECT balance FROM shop_user_balance WHERE user_id = ?',
-                    (user_id,),
-                )
-                new_balance = balance_row[0] if balance_row else 0
-                timestamp = datetime.now().isoformat()
-
-                await self._execute_on_connection(
-                    db,
-                    '''
-                    INSERT INTO shop_transactions
-                    (
-                        user_id, timestamp, operation_type, amount,
-                        new_balance, operator_id, note, idempotency_key
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ''',
-                    (
-                        user_id,
-                        timestamp,
-                        operation_type,
-                        amount,
-                        new_balance,
-                        operator_id,
-                        note,
-                        idempotency_key,
-                    ),
-                )
-                await db.commit()
-                return new_balance
-            except Exception:
-                await db.rollback()
-                raise
+                if previous:
+                    if previous[:3] != (user_id, amount, operation_type):
+                        raise ValueError('Reward key reused for a different transaction')
+                    return previous[3]
+            return await self.apply_balance_change(
+                db, user_id, amount, operation_type, operator_id, note,
+                idempotency_key=idempotency_key, allow_overdraft=True,
+            )
 
     async def get_transaction_history(
         self,
@@ -474,29 +476,39 @@ class ShopDatabaseManager(BaseDatabaseManager):
         history_list.sort(reverse=True)
         return history_list[:limit]
 
-    async def get_makeup_count_this_month(self, user_id: int) -> int:
-        """Get the number of makeup check-ins used this month."""
-        current_month = datetime.now().strftime('%Y-%m')
-        result = await self._fetchone(
-            'SELECT makeup_1, makeup_2, makeup_3, makeup_4, makeup_5 '
-            'FROM shop_makeup_checkin WHERE user_id = ?',
+    async def _makeup_usage(self, db: aiosqlite.Connection, user_id: int, now: datetime) -> tuple[int, str | None]:
+        """Count usage by local submission month, independently of the date made up."""
+        slots = await self._fetchone_on_connection(
+            db,
+            "SELECT makeup_1, makeup_2, makeup_3, makeup_4, makeup_5 FROM shop_makeup_checkin WHERE user_id = ?",
             (user_id,),
-        )
+        ) or (None,) * 5
+        month = now.strftime("%Y-%m")
+        used = 0
+        available = None
+        for index, timestamp in enumerate(slots, start=1):
+            if timestamp and timestamp[:7] == month:
+                used += 1
+            elif available is None:
+                available = f"makeup_{index}"
 
-        if not result:
-            return 0
+        # Older deployments track only five slots. Retain them and use dated
+        # records to enforce a configured limit above five without a migration.
+        if used == len(slots):
+            (count,) = await self._fetchone_on_connection(
+                db,
+                "SELECT COUNT(*) FROM shop_checkin_records "
+                "WHERE user_id = ? AND is_makeup = 1 AND substr(checkin_timestamp, 1, 7) = ?",
+                (user_id, month),
+            )
+            used = max(used, count)
+        return used, available
 
-        count = 0
-        for makeup_time in result:
-            if makeup_time:
-                try:
-                    makeup_date = datetime.fromisoformat(makeup_time)
-                    if makeup_date.strftime('%Y-%m') == current_month:
-                        count += 1
-                except (ValueError, TypeError):
-                    continue
-
-        return count
+    async def get_makeup_count_this_month(self, user_id: int) -> int:
+        async with self._get_persistent_connection_lock():
+            db = await self._get_persistent_connection()
+            used, _ = await self._makeup_usage(db, user_id, datetime.now())
+            return used
 
     async def get_remaining_makeup_count(self, user_id: int) -> int:
         """Get the remaining makeup check-ins for this month."""
@@ -549,177 +561,92 @@ class ShopDatabaseManager(BaseDatabaseManager):
         return None
 
     async def add_makeup_record(self, user_id: int, makeup_date: str) -> bool:
-        """Add a makeup check-in record.
+        """Compatibility path for recording historical check-ins without payment."""
+        return await self.makeup_checkin(user_id, makeup_date, cost=None) == "recorded"
 
-        Args:
-            user_id: The user ID
-            makeup_date: The date being made up (YYYY-MM-DD format)
+    async def makeup_checkin(
+        self, user_id: int, makeup_date: str, *, cost: int | None,
+    ) -> Literal["recorded", "duplicate", "no_quota"]:
+        """Confirm the requested date exactly once, including quota, streak and payment."""
+        if cost is not None and cost < 0:
+            raise ValueError("Invalid makeup cost")
+        makeup_date = date.fromisoformat(makeup_date).isoformat()
+        async with self.write_transaction() as db:
+            now = datetime.now()
+            if await self._has_checkin(db, user_id, makeup_date):
+                return "duplicate"
+            used, slot = await self._makeup_usage(db, user_id, now)
+            if used >= self.makeup_limit:
+                return "no_quota"
 
-        Returns:
-            bool: True if successful, False if no available makeup slots
-        """
-        async with self._get_persistent_connection_lock():
-            db = await self._get_persistent_connection()
-            try:
-                result = await self._fetchone_on_connection(
-                    db,
-                    'SELECT makeup_1, makeup_2, makeup_3, makeup_4, makeup_5 '
-                    'FROM shop_makeup_checkin WHERE user_id = ?',
-                    (user_id,),
-                )
-                now_timestamp = datetime.now().isoformat()
-
-                if result:
-                    slot = self._select_makeup_slot(result)
-                    if slot is None:
-                        return False
-
-                    await self._execute_on_connection(
-                        db,
-                        f'UPDATE shop_makeup_checkin SET {slot} = ? WHERE user_id = ?',
-                        (now_timestamp, user_id),
-                    )
-                else:
-                    await self._execute_on_connection(
-                        db,
-                        'INSERT INTO shop_makeup_checkin '
-                        '(user_id, makeup_1, makeup_2, makeup_3, makeup_4, makeup_5) '
-                        'VALUES (?, ?, ?, ?, ?, ?)',
-                        (user_id, now_timestamp, None, None, None, None),
-                    )
-
+            await self._execute_on_connection(
+                db,
+                "INSERT INTO shop_checkin_records (user_id, checkin_date, checkin_timestamp, is_makeup) "
+                "VALUES (?, ?, ?, 1)",
+                (user_id, makeup_date, now.isoformat()),
+            )
+            if slot is not None:
                 await self._execute_on_connection(
                     db,
-                    'INSERT OR IGNORE INTO shop_checkin_records '
-                    '(user_id, checkin_date, checkin_timestamp, is_makeup) '
-                    'VALUES (?, ?, ?, ?)',
-                    (user_id, makeup_date, now_timestamp, 1),
+                    f"INSERT INTO shop_makeup_checkin (user_id, {slot}) VALUES (?, ?) "
+                    f"ON CONFLICT(user_id) DO UPDATE SET {slot} = excluded.{slot}",
+                    (user_id, now.isoformat()),
                 )
-
-                await self._recalculate_checkin_streak_on_connection(db, user_id)
-                await db.commit()
-                return True
-            except Exception:
-                await db.rollback()
-                raise
-
-    def _select_makeup_slot(self, result: Tuple) -> Optional[str]:
-        makeup_1, makeup_2, makeup_3, makeup_4, makeup_5 = result
-
-        if not makeup_1:
-            return 'makeup_1'
-        if not makeup_2:
-            return 'makeup_2'
-        if not makeup_3:
-            return 'makeup_3'
-        if not makeup_4:
-            return 'makeup_4'
-        if not makeup_5:
-            return 'makeup_5'
-
-        current_month = datetime.now().strftime('%Y-%m')
-        oldest_slot = None
-        oldest_time = None
-
-        for slot_name, time_str in [
-            ('makeup_1', makeup_1),
-            ('makeup_2', makeup_2),
-            ('makeup_3', makeup_3),
-            ('makeup_4', makeup_4),
-            ('makeup_5', makeup_5)
-        ]:
-            if not time_str:
-                continue
-            try:
-                time_obj = datetime.fromisoformat(time_str)
-                if time_obj.strftime('%Y-%m') == current_month:
-                    continue
-                if oldest_time is None or time_obj < oldest_time:
-                    oldest_time = time_obj
-                    oldest_slot = slot_name
-            except (ValueError, TypeError):
-                return slot_name
-
-        return oldest_slot
+            await self._recalculate_checkin_streak_on_connection(db, user_id, today=now.date())
+            if cost is not None:
+                await self.apply_balance_change(
+                    db, user_id, -cost, "makeup_checkin", user_id, f"Makeup check-in for {makeup_date}",
+                    idempotency_key=f"makeup:{user_id}:{makeup_date}",
+                )
+            return "recorded"
 
     async def recalculate_checkin_streak(self, user_id: int) -> None:
         """Recalculate user's check-in streak after makeup."""
-        async with self._get_persistent_connection_lock():
-            db = await self._get_persistent_connection()
-            try:
-                await self._recalculate_checkin_streak_on_connection(db, user_id)
-                await db.commit()
-            except Exception:
-                await db.rollback()
-                raise
+        async with self.write_transaction() as db:
+            await self._recalculate_checkin_streak_on_connection(db, user_id)
 
     async def _recalculate_checkin_streak_on_connection(
         self,
         db: aiosqlite.Connection,
         user_id: int,
+        *,
+        today: date | None = None,
     ) -> None:
         rows = await self._fetchall_on_connection(
-            db,
-            'SELECT checkin_date FROM shop_checkin_records '
-            'WHERE user_id = ? ORDER BY checkin_date DESC',
-            (user_id,),
+            db, "SELECT checkin_date FROM shop_checkin_records WHERE user_id = ?", (user_id,),
         )
-        dates = [row[0] for row in rows]
-
-        if not dates:
+        if not rows:
             return
 
-        today = datetime.now().date()
-        current_streak = 0
-        max_streak = 0
-        temp_streak = 0
+        # Older stores can have a summary that predates the per-day history.
+        # Keep that known check-in and its streak, even when filling an earlier gap.
+        saved = await self._fetchone_on_connection(
+            db, "SELECT last_checkin, streak, max_streak FROM shop_user_checkin WHERE user_id = ?", (user_id,),
+        )
+        last, prior_streak, best = saved or (None, 0, 0)
+        anchor = datetime.fromisoformat(last).date() if last else None
+        dates = {datetime.fromisoformat(row[0]).date() for row in rows}
+        if anchor:
+            dates.add(anchor)
+        previous = None
+        streak = 0
+        for day in sorted(dates):
+            streak = streak + 1 if previous and day - previous == timedelta(days=1) else 1
+            if day == anchor:
+                streak = max(streak, prior_streak or 0)
+            best = max(best or 0, streak)
+            previous = day
 
-        expected_date = today
-        for date_str in dates:
-            check_date = datetime.fromisoformat(date_str).date()
-            if check_date == expected_date or (
-                expected_date == today
-                and check_date == today - timedelta(days=1)
-            ):
-                current_streak = 1
-                expected_date = check_date - timedelta(days=1)
-                break
-
-        for date_str in dates:
-            check_date = datetime.fromisoformat(date_str).date()
-            if check_date == expected_date:
-                current_streak += 1
-                expected_date = check_date - timedelta(days=1)
-            elif check_date < expected_date:
-                break
-
-        prev_date = None
-        for date_str in reversed(dates):
-            check_date = datetime.fromisoformat(date_str).date()
-            if prev_date is None or check_date == prev_date + timedelta(days=1):
-                temp_streak += 1
-                max_streak = max(max_streak, temp_streak)
-            else:
-                temp_streak = 1
-            prev_date = check_date
-
-        latest_checkin = dates[0]
-        await self._execute_on_connection(db, '''
+        if (today or datetime.now().date()) - previous > timedelta(days=1):
+            streak = 0
+        await self._execute_on_connection(db, """
             INSERT INTO shop_user_checkin (user_id, last_checkin, streak, max_streak)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
-                last_checkin = ?,
-                streak = ?,
-                max_streak = ?
-        ''', (
-            user_id,
-            latest_checkin,
-            current_streak,
-            max_streak,
-            latest_checkin,
-            current_streak,
-            max_streak,
-        ))
+                last_checkin = excluded.last_checkin,
+                streak = excluded.streak,
+                max_streak = excluded.max_streak
+        """, (user_id, previous.isoformat(), streak, best))
 
     # === Checkin Embed Management Methods ===
 

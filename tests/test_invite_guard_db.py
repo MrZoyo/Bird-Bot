@@ -8,7 +8,7 @@ NOW = "2026-07-04T12:00:00+00:00"
 LATER = "2026-07-04T12:05:00+00:00"
 
 
-def test_leaderboard_ties_use_latest_credit_not_first_invite_or_member_updates(tmp_path):
+def test_leaderboard_ties_use_time_of_last_credit(tmp_path):
     async def scenario():
         db = InviteGuardDatabaseManager(str(tmp_path / 'invite.db'))
         await db.initialize_database()
@@ -54,6 +54,7 @@ def test_leaderboard_migration_recovers_history_without_using_unrelated_updates(
         # Emulate a v2 deployment with attribution and monthly history.
         async with connect_database(path) as connection:
             await connection.execute('ALTER TABLE invite_users DROP COLUMN last_invite_at')
+            await connection.execute('DROP TABLE invite_pending_rewards')
             await connection.execute("UPDATE schema_version SET version=2 WHERE namespace='invite_guard'")
             await connection.commit()
         await db.initialize_database()
@@ -61,6 +62,7 @@ def test_leaderboard_migration_recovers_history_without_using_unrelated_updates(
         assert [row['user_id'] for row in rows] == [101, 102, 100, 99]
         await db.initialize_database()
         assert await db.get_leaderboard(1, None) == rows
+        assert await db.pending_rewards(1) == []
         async with connect_database(path) as connection:
             cursor = await connection.execute('SELECT last_invite_at FROM invite_users WHERE user_id=99')
             assert await cursor.fetchone() == (None,)
@@ -144,11 +146,12 @@ def test_invite_user_attribution_locks_and_counts_once(tmp_path):
         left = await db.get_user(1, 200)
         assert left["leave_count"] == 1
         assert (await db.get_user(1, 100))["invited_count"] == 1
+        assert await db.find_count_mismatches(1) == []
 
     asyncio.run(scenario())
 
 
-def test_ignored_or_unknown_status_can_be_reattributed_later(tmp_path):
+def test_ignored_member_can_be_reattributed_later(tmp_path):
     async def scenario():
         db = InviteGuardDatabaseManager(str(tmp_path / "invite.db"))
         await db.initialize_database()
@@ -173,20 +176,6 @@ def test_ignored_or_unknown_status_can_be_reattributed_later(tmp_path):
         assert attributed["attribution_status"] == "attributed"
         assert attributed["attribution_locked"] == 1
         assert inviter["invited_count"] == 1
-
-    asyncio.run(scenario())
-
-
-def test_repair_detects_count_mismatch(tmp_path):
-    async def scenario():
-        db = InviteGuardDatabaseManager(str(tmp_path / "invite.db"))
-        await db.initialize_database()
-
-        await db.record_member_join(1, 200, NOW)
-        await db.attribute_member(1, 200, 100, "abc", NOW)
-
-        mismatches = await db.find_count_mismatches(1)
-        assert mismatches == []
 
     asyncio.run(scenario())
 
@@ -278,23 +267,11 @@ def test_get_leaderboard_orders_by_invited_plus_pooled_count(tmp_path):
         assert await db.get_leaderboard(1, 1) == rows[:1]
         assert await db.get_leaderboard(1, None) == rows
 
-    asyncio.run(scenario())
-
-
-def test_get_user_includes_pooled_count_for_invite_check_user(tmp_path):
-    async def scenario():
-        db = InviteGuardDatabaseManager(str(tmp_path / "invite.db"))
-        await db.initialize_database()
-
-        await db.record_member_join(1, 200, NOW)
-        await db.record_member_join(1, 201, NOW)
-        await db.pool_attribute_members(1, [200, 201], [(100, "abc", 2)], NOW)
-
-        inviter = await db.get_user(1, 100)
+        inviter = await db.get_user(1, 101)
         assert inviter["pooled_count"] == 2
         assert inviter["invited_count"] == 0
 
-        member = await db.get_user(1, 200)
+        member = await db.get_user(1, 201)
         assert member["pooled_count"] == 0
         assert member["attribution_status"] == "pooled"
 

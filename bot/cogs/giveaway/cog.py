@@ -12,7 +12,7 @@ from discord.utils import format_dt
 
 from bot.utils import GiveawayDatabaseManager, check_channel_validity, config, fmt_channel, fmt_user
 from bot.utils.i18n import t
-from bot.utils.task_helpers import wait_until_ready_or_stop
+from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 
 from .editing import GiveawayEditView, giveaway_is_closed
 from .modals import GiveawayCreateModal, GiveawayDraftState
@@ -50,6 +50,9 @@ class GiveawayCog(commands.Cog):
     async def cog_load(self):
         await self.db.initialize_database()
         self.check_giveaways.start()
+
+    async def cog_unload(self):
+        await cancel_and_wait(self.check_giveaways)
 
     def giveaway_lock(self, giveaway_id):
         return self._giveaway_locks.setdefault(str(giveaway_id), asyncio.Lock())

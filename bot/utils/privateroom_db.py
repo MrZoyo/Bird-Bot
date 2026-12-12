@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Tuple, Any
 
 from .db_connect import connect_database
 from .db_lifecycle import BaseDatabaseManager
+from .shop_db import ShopDatabaseManager
 from .log_helpers import fmt_channel
 from .schema_migrations import (
     SchemaMigration,
@@ -137,28 +138,44 @@ class PrivateRoomDatabaseManager(BaseDatabaseManager):
             ''', (room_id, user_id, start_date.isoformat(), end_date.isoformat()))
             await db.commit()
 
-    async def get_deleted_room_by_user(self, user_id: int) -> Optional[Dict[str, Any]]:
-        """获取用户之前删除的但仍在有效期内的私人房间"""
-        now = datetime.now()
-        async with connect_database(self.db_path) as db:
-            cursor = await db.execute('''
-                SELECT room_id, user_id, start_date, end_date
-                FROM privateroom_rooms
-                WHERE user_id = ? AND is_active = 0 
-                AND datetime(end_date) > datetime(?)
-                ORDER BY start_date DESC LIMIT 1
-            ''', (user_id, now.isoformat()))
-            row = await cursor.fetchone()
+    async def checkout_room(
+        self, shop: ShopDatabaseManager, *, room_id: int, user_id: int, start: datetime, end: datetime,
+        cost: int, days: int, max_rooms: int, previous_id: int | None, interaction_id: int,
+    ) -> None:
+        """Commit a new paid term or rebind an existing entitlement to its replacement channel."""
+        if self.db_path != shop.db_path or cost < 0:
+            raise ValueError("Invalid room checkout")
+        async with shop.write_transaction() as db:
+            if end <= datetime.now():
+                raise ValueError("Room term expired")
+            if previous_id is not None:
+                # A deleted Discord channel can still have an active paid term.
+                # Never reactivate an expired or administratively revoked order.
+                if cost:
+                    raise ValueError("Room recovery must be free")
+                async with db.execute(
+                    """UPDATE privateroom_rooms SET room_id=?
+                       WHERE room_id=? AND user_id=? AND is_active=1 AND start_date=? AND end_date=?""",
+                    (room_id, previous_id, user_id, start.isoformat(), end.isoformat()),
+                ) as cursor:
+                    if cursor.rowcount != 1:
+                        raise ValueError("The original room or term has changed")
+                return
 
-            if not row:
-                return None
-
-            return {
-                'room_id': row[0],
-                'user_id': row[1],
-                'start_date': datetime.fromisoformat(row[2]),
-                'end_date': datetime.fromisoformat(row[3])
-            }
+            async with db.execute(
+                """INSERT INTO privateroom_rooms (room_id, user_id, start_date, end_date, is_active)
+                   SELECT ?, ?, ?, ?, 1
+                   WHERE NOT EXISTS (SELECT 1 FROM privateroom_rooms WHERE user_id=? AND is_active=1)
+                   AND (SELECT COUNT(*) FROM privateroom_rooms WHERE is_active=1) < ?""",
+                (room_id, user_id, start.isoformat(), end.isoformat(), user_id, max_rooms),
+            ) as cursor:
+                if cursor.rowcount != 1:
+                    raise ValueError("Room ownership or capacity changed during checkout")
+            if cost:
+                await shop.apply_balance_change(
+                    db, user_id, -cost, "shop", user_id, f"购买私人房间 ({days}天)",
+                    idempotency_key=f"room-buy:{interaction_id}",
+                )
 
     async def get_expired_rooms(self) -> List[Dict[str, Any]]:
         """获取所有已过期的活跃房间"""
@@ -200,14 +217,16 @@ class PrivateRoomDatabaseManager(BaseDatabaseManager):
             await db.execute('DELETE FROM privateroom_shop_messages')
             await db.commit()
 
-    async def get_active_room_by_user(self, user_id: int) -> Optional[Dict[str, Any]]:
+    async def get_active_room_by_user(
+        self, user_id: int, *, room_id: int | None = None,
+    ) -> Optional[Dict[str, Any]]:
         """获取用户当前活跃的私人房间"""
         async with connect_database(self.db_path) as db:
             cursor = await db.execute('''
                 SELECT room_id, user_id, start_date, end_date
                 FROM privateroom_rooms
-                WHERE user_id = ? AND is_active = 1
-            ''', (user_id,))
+                WHERE user_id = ? AND is_active = 1 AND (? IS NULL OR room_id = ?)
+            ''', (user_id, room_id, room_id))
             row = await cursor.fetchone()
 
             if not row:
@@ -219,41 +238,6 @@ class PrivateRoomDatabaseManager(BaseDatabaseManager):
                 'start_date': datetime.fromisoformat(row[2]),
                 'end_date': datetime.fromisoformat(row[3])
             }
-
-    async def mark_room_inactive(self, room_id: int) -> None:
-        """Mark a room as inactive (for when the channel is deleted)"""
-        async with connect_database(self.db_path) as db:
-            await db.execute('''
-                UPDATE privateroom_rooms 
-                SET is_active = 0
-                WHERE room_id = ?
-            ''', (room_id,))
-            await db.commit()
-
-    async def restore_room(self, old_room_id: int, new_room_id: int) -> None:
-        """Restore a previously inactive room using a new channel ID"""
-        async with connect_database(self.db_path) as db:
-            # Get the original room info
-            cursor = await db.execute('''
-                SELECT user_id, start_date, end_date
-                FROM privateroom_rooms
-                WHERE room_id = ? AND is_active = 1
-            ''', (old_room_id,))
-            row = await cursor.fetchone()
-
-            if not row:
-                raise ValueError(f"Active room with ID {old_room_id} not found")
-
-            user_id, start_date, end_date = row
-
-            # Update the room ID in the existing record and ensure it's active
-            await db.execute('''
-                UPDATE privateroom_rooms 
-                SET room_id = ?, is_active = 1
-                WHERE room_id = ? AND is_active = 1
-            ''', (new_room_id, old_room_id))
-
-            await db.commit()
 
     async def get_inactive_valid_room(self, user_id: int) -> Optional[Dict[str, Any]]:
         """Get a user's inactive room that's still within its validity period"""
@@ -349,6 +333,44 @@ class PrivateRoomDatabaseManager(BaseDatabaseManager):
             rooms = await cursor.fetchall()
             return rooms, total_count
 
+    async def renew_room(
+        self, shop: ShopDatabaseManager, *, room_id: int, user_id: int,
+        previous_end: datetime, new_end: datetime, now: datetime, cost: int,
+        days: int, interaction_id: int | None,
+    ) -> datetime:
+        """Validate the quoted term and persist the renewal and ledger together."""
+        if cost < 0 or new_end <= max(now, previous_end) or self.db_path != shop.db_path:
+            raise ValueError("Invalid renewal terms or database")
+        async with shop.write_transaction() as db:
+            async with db.execute(
+                "SELECT end_date FROM privateroom_rooms WHERE room_id=? AND user_id=? AND is_active=1",
+                (room_id, user_id),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if not row or datetime.fromisoformat(row[0]) != previous_end:
+                raise ValueError("The quoted room or expiry has changed")
+            async with db.execute(
+                """UPDATE privateroom_rooms SET end_date=?, renewal_reminder_sent=0
+                   WHERE room_id=? AND user_id=? AND is_active=1 AND end_date=?""",
+                (new_end.isoformat(), room_id, user_id, row[0]),
+            ) as cursor:
+                if cursor.rowcount != 1:
+                    raise ValueError("Room renewal was not applied")
+            async with db.execute(
+                "SELECT end_date FROM privateroom_rooms WHERE room_id=? AND user_id=? AND is_active=1",
+                (room_id, user_id),
+            ) as cursor:
+                row = await cursor.fetchone()
+            persisted = datetime.fromisoformat(row[0]) if row else None
+            if persisted is None or persisted <= max(now, previous_end):
+                raise ValueError("Room renewal did not extend the active term")
+            if cost:
+                await shop.apply_balance_change(
+                    db, user_id, -cost, "shop", user_id, f"提前续费私人房间 ({days}天)",
+                    idempotency_key=f"room-renew:{interaction_id}" if interaction_id is not None else None,
+                )
+            return persisted
+
     async def extend_room_validity(self, room_id: int, new_end_date: datetime) -> Optional[Dict[str, Any]]:
         """延长房间的有效期，并重置续费提醒标志
 
@@ -427,20 +449,19 @@ class PrivateRoomDatabaseManager(BaseDatabaseManager):
             logging.error(f"Error getting rooms eligible for renewal: {e}", exc_info=True)
             return []
 
-    async def update_renewal_reminder_flag(self, room_id: int, sent: bool) -> None:
-        """更新房间的续费提醒标志
-
-        Args:
-            room_id: 房间ID
-            sent: True 表示已发送提醒，False 表示重置标志
-        """
+    async def update_renewal_reminder_flag(
+        self, room_id: int, sent: bool, *, expected_end: datetime | None = None,
+    ) -> None:
+        """A delayed DM for the old term must not consume the next term's reminder."""
+        expected = expected_end.isoformat() if expected_end else None
         try:
             async with connect_database(self.db_path) as db:
                 await db.execute('''
                     UPDATE privateroom_rooms
                     SET renewal_reminder_sent = ?
-                    WHERE room_id = ?
-                ''', (1 if sent else 0, room_id))
+                    WHERE room_id = ? AND is_active = 1
+                      AND (? IS NULL OR julianday(end_date) = julianday(?))
+                ''', (1 if sent else 0, room_id, expected, expected))
                 await db.commit()
                 logging.debug(
                     "Updated renewal_reminder_sent to %s for %s",

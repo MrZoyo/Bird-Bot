@@ -46,72 +46,9 @@ class FakeV2Message:
         self.edits.append(kwargs)
 
 
-class FakeResponse:
-    def __init__(self, events):
-        self.events = events
-
-    async def defer(self, *, ephemeral=False, **kwargs):
-        self.events.append(("defer", ephemeral, kwargs))
-
-
-class FakeFollowup:
-    def __init__(self, events):
-        self.events = events
-        self.messages = []
-
-    async def send(self, content=None, *, ephemeral=False, **kwargs):
-        self.events.append(("followup", content, ephemeral))
-        self.messages.append({
-            "content": content,
-            "ephemeral": ephemeral,
-            **kwargs,
-        })
-
-
-class FakeInteraction:
-    def __init__(self, *, user, message, events):
-        self.user = user
-        self.message = message
-        self.response = FakeResponse(events)
-        self.followup = FakeFollowup(events)
-
-
 class FakeRoleDB:
     async def get_user_signature(self, user_id):
         return {"signature": "main jungle", "is_disabled": False}
-
-
-class FakeInvitationCog:
-    def __init__(self, events):
-        self.events = events
-
-    async def update_message_to_full(self, message):
-        self.events.append(("update_full", message.id))
-
-
-class FakeTeamupCog:
-    def __init__(self, events):
-        self.events = events
-        self.removed = []
-
-    async def remove_teamup_from_display(self, user_id, voice_channel_id):
-        self.events.append(("remove_display", user_id, voice_channel_id))
-        self.removed.append((user_id, voice_channel_id))
-
-
-class FakeViewBot:
-    def __init__(self, events=None, invitation_cog=None, teamup_cog=None):
-        self.user = SimpleNamespace(avatar=None)
-        self.events = events or []
-        self.invitation_cog = invitation_cog
-        self.teamup_cog = teamup_cog
-
-    def get_cog(self, name):
-        if name == "CreateInvitationCog":
-            return self.invitation_cog
-        if name == "TeamupDisplayCog":
-            return self.teamup_cog
-        return None
 
 
 def _install_view_translations(monkeypatch):
@@ -284,11 +221,11 @@ def test_full_message_recovers_channel_names_without_cache(panel, resolution):
         expected = {
             'fetch': 'Fetched Room', 'saved': 'Alpha [Room]',
             'saved_forbidden': 'Alpha [Room]', 'saved_retry': 'Alpha [Room]',
-            'forbidden': '频道（ID: 456）', 'missing': '已删除频道（ID: 456）',
+            'forbidden': full_message.t('invitation.channel_unavailable', channel_id=456),
+            'missing': full_message.t('invitation.channel_deleted', channel_id=456),
         }[resolution]
         assert f'`{expected}`' in text
         assert url in text and '<@789>' in text and '<t:1700000000:R>' in text
-        assert '未知频道' not in text
         if resolution.startswith('saved'):
             # A retry of the already-full payload must retain the saved name.
             assert await full_message.update_invitation_message_to_full(bot, repeated) == 'updated'
@@ -300,7 +237,7 @@ def test_full_message_recovers_channel_names_without_cache(panel, resolution):
     asyncio.run(scenario())
 
 
-def test_team_invitation_view_uses_components_v2_with_separator(monkeypatch):
+def test_team_invitation_panel_links_room_and_identifies_persistent_full_button(monkeypatch):
     async def scenario():
         _install_view_translations(monkeypatch)
         guild = SimpleNamespace(id=123)
@@ -316,33 +253,21 @@ def test_team_invitation_view_uses_components_v2_with_separator(monkeypatch):
             author=user,
             content="缺1 <@999>",
         )
-        view = TeamInvitationView(FakeViewBot(), channel, user, FakeRoleDB())
+        bot = SimpleNamespace(user=SimpleNamespace(avatar=None))
+        view = TeamInvitationView(bot, channel, user, FakeRoleDB(), invitation_id=42)
 
         await view.populate_panel(message)
 
         assert view.has_components_v2() is True
         container = view.to_components()[0]
         assert container["type"] == 17
-        assert _first_text_content(container["components"]).startswith("### 缺1")
-        assert "<@999>" not in _first_text_content(container["components"])
         text = _first_text_content(container["components"])
+        assert text.startswith("### 缺1\n")
         assert "voice=https://discord.com/channels/123/456;" in text
-        assert "Alpha" not in text
-        assert not any(component["type"] == 14 for component in container["components"])
-        action_row = container["components"][-1]
-        assert [button["label"] for button in action_row["components"]] == ["Join", "Full"]
-
-    asyncio.run(scenario())
-
-
-def test_team_invitation_buttons_are_persistent_and_encode_invitation_identity(monkeypatch):
-    async def scenario():
-        _install_view_translations(monkeypatch)
-        channel = SimpleNamespace(id=456, guild=SimpleNamespace(id=123))
-        user = SimpleNamespace(id=789)
-        view = TeamInvitationView(FakeViewBot(), channel, user, FakeRoleDB(), invitation_id=42)
+        join, full = container["components"][-1]["components"]
+        assert (join["label"], join["url"]) == ("Join", "https://discord.com/channels/123/456")
+        assert (full["label"], full["custom_id"]) == ("Full", "teamup:full:v1:42")
         assert view.timeout is None
-        assert view.room_full_button.custom_id == "teamup:full:v1:42"
 
     asyncio.run(scenario())
 

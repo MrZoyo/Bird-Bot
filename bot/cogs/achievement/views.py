@@ -50,16 +50,13 @@ class AchievementRefreshView(discord.ui.LayoutView):
         # Count the number of completed achievements
         completed_achievements = sum(1 for a in achievements if a["count"] >= a["threshold"])
 
-        # Get the user's mention and name
         user = await self.bot.fetch_user(self.user_id)
-        user_mention = user.mention
-        user_name = user.name
 
         # Build a Components v2 page with native separators between achievement types.
-        title = t('achievements.achievements_page_title', user_name=user_name)
+        title = t('achievements.achievements_page_title', user_name=user.name)
         description = t(
             'achievements.achievements_page_description',
-            user_mention=user_mention,
+            user_mention=user.mention,
             completed_achievements=completed_achievements,
             total_achievements=len(achievements),
         )
@@ -116,11 +113,7 @@ class AchievementRefreshView(discord.ui.LayoutView):
         user_achievements = await self.db.get_monthly_achievements(self.user_id, int(year), int(month))
         achievement_cog = self.bot.get_cog('AchievementCog')
 
-        # Get the user's mention and name
         user = await self.bot.fetch_user(self.user_id)
-        user_mention = user.mention
-        user_name = user.name
-
         # Create an embed with the user's achievements progress
         title = t('achievements.achievements_progress_title', date=date)
         type_names = achievement_cog.get_visible_achievement_type_names()
@@ -379,13 +372,6 @@ class RankView(discord.ui.View):
 
     def format_single_type_embed(self, type_name):
         """Format embed showing extended rankings (up to 40) for a single type"""
-        # Find the achievement ranking configuration for this type
-        achievement_info = next(
-            (a for a in self.visible_rankings if a.get('type') == type_name),
-            {}
-        )
-
-        display_name = achievement_info.get('name', type_name)
         type_display_name = self.visible_type_names.get(type_name, type_name)
 
         # Create the embed title

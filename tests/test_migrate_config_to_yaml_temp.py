@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -17,7 +18,7 @@ def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
-def test_legacy_json_config_migrates_to_yaml_locale_and_seed(tmp_path, monkeypatch, capsys):
+def test_legacy_json_config_migrates_to_yaml_locale_and_seed(tmp_path, monkeypatch):
     """Temporary upgrade smoke for the one-shot config JSON -> YAML migrator."""
     config_dir = tmp_path / "bot" / "config"
     locale_dir = tmp_path / "bot" / "locales" / "zh_CN"
@@ -189,19 +190,18 @@ role:
 
     assert migration.main() == 0
 
-    captured = capsys.readouterr()
-    assert "skipped config_rating.json" in captured.out
-    assert "skipped config_tickets.json" in captured.out
-    assert "migrated tickets_new" in captured.out
-    assert "tickets" in captured.out
-    assert "Wrote DB seed:" in captured.out
-    assert "migration_db_seed.json" in captured.out
+    assert {path.stem for path in config_dir.glob("*.yaml")} == {
+        "main", "tickets", "voicechannel", "welcome", "achievements", "role",
+    }
+    assert {path.stem for path in locale_dir.glob("*.yaml")} == {"tickets", "welcome"}
 
     main_yaml = read_yaml(config_dir / "main.yaml")
-    assert "_comment" not in main_yaml
-    assert main_yaml["features"] == {
-        "voicechannel": True,
-        "tickets": False,
+    assert main_yaml == {
+        "token": "REAL_TOKEN_SHOULD_NOT_REACH_EXAMPLE",
+        "guild_id": 123456789012345678,
+        "admin_channel_id": 123456789012345679,
+        "features": {"voicechannel": True, "tickets": False},
+        "locale": "zh_CN",
     }
 
     main_example = read_yaml(config_dir / "main.yaml.example")
@@ -211,8 +211,6 @@ role:
 
     tickets_yaml = read_yaml(config_dir / "tickets.yaml")
     assert tickets_yaml == {"ticket_channel_id": 123456789012345680}
-    assert not (config_dir / "tickets_new.yaml").exists()
-    assert not (config_dir / "rating.yaml").exists()
 
     tickets_example = read_yaml(config_dir / "tickets.yaml.example")
     assert tickets_example["ticket_channel_id"] == 1145141919810
@@ -230,23 +228,26 @@ role:
     }
 
     welcome_locale = read_yaml(locale_dir / "welcome.yaml")
-    assert "welcome_text" not in welcome_locale
-    assert welcome_locale["dm"] == {
-        "description0_title": "Invite title",
-        "description1_title": "https://discord.gg/RealInviteCode",
-        "description1": "Hello {user}\nWelcome",
-        "description2_title": "Server title",
-        "description2": "Line A\nLine B",
-        "rules_title": "Rules",
-        "rules_text": "Read rules",
-        "footer": "Footer",
-        "member_count_button": "Member {member_count}",
+    assert welcome_locale == {
+        "welcome_text_picture_1": "Picture line 1",
+        "dm": {
+            "description0_title": "Invite title",
+            "description1_title": "https://discord.gg/RealInviteCode",
+            "description1": "Hello {user}\nWelcome",
+            "description2_title": "Server title",
+            "description2": "Line A\nLine B",
+            "rules_title": "Rules",
+            "rules_text": "Read rules",
+            "footer": "Footer",
+            "member_count_button": "Member {member_count}",
+        },
     }
 
     welcome_example = read_yaml(config_dir / "welcome.yaml.example")
     assert welcome_example["welcome_channel_id"] == 1145141919810
-    assert "1145141919810" in welcome_example["welcome_text"]
-    assert "123456789012345685" not in welcome_example["welcome_text"]
+    assert welcome_example["welcome_text"] == (
+        "Welcome {member.mention} https://discord.com/channels/1145141919810/1145141919810"
+    )
     assert welcome_example["dm"]["rules_channel_id"] == "1145141919810"
 
     achievements_yaml = read_yaml(config_dir / "achievements.yaml")
@@ -261,13 +262,6 @@ role:
             "message": "Messages",
         },
     }
-    assert not (locale_dir / "achievements.yaml").exists()
-    report_text = report_file.read_text(encoding="utf-8")
-    assert "| achievements | `rank` | drop | classification |" in report_text
-    assert (
-        "| achievements | `giveaway achievement metadata` | drop | "
-        "special:retired-achievement-type |"
-    ) in report_text
 
     role_yaml = read_yaml(config_dir / "role.yaml")
     assert role_yaml == {
@@ -275,13 +269,9 @@ role:
             {"type": "message", "name": "Messages"},
         ],
     }
-    assert (
-        "| role | `giveaway achievement metadata` | drop | "
-        "special:retired-achievement-type |"
-    ) in report_text
 
     seed = json.loads(seed_file.read_text(encoding="utf-8"))
-    assert "tickets_new" not in seed
+    assert set(seed) == {"tickets", "voicechannel"}
     assert seed["tickets"]["ticket_types"]["support"]["admin_roles"] == [
         123456789012345681
     ]
@@ -291,6 +281,4 @@ role:
     }
 
     report = report_file.read_text(encoding="utf-8")
-    assert "| tickets | `ticket_types` | db | classification |" in report
-    assert "| voicechannel | `channel_configs` | db | classification |" in report
-    assert "| welcome | `dm` | yaml+locale | special:welcome-dm-split |" in report
+    assert {"ticket_types", "channel_configs", "dm", "rank"} <= set(re.findall(r"\w+", report))

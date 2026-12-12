@@ -83,6 +83,7 @@ Never commit real YAML configs, real JSON configs, `tools/migration_db_seed.json
 - This repository is the generic upstream codebase. Production deployments run a clone of it and intentionally customize user-facing content in place, so a production checkout is not expected to be clean against HEAD.
 - Config YAML already follows the template model: only `*.yaml.example` is committed; each deployment writes its own gitignored real `*.yaml`.
 - Tracked locale YAML under `bot/locales/` and tracked images under `resources/images/` are default/sample content. Production servers may edit them locally; that drift is expected and correct.
+- For new per-server overrides use ignored `local/locales/<lang>/<module>.yaml` and `local/images/`. Preserve existing in-place customizations and back up both directories during upgrades. Keep format fields compatible with the original keys.
 - Never run `git checkout -- .`, `git reset --hard`, or any force-overwriting pull over `bot/locales/` or `resources/images/` on a production box. Upgrade with `git stash && git pull && git stash pop` (or an equivalent diff-preserving flow) and keep the server-side text when conflicts appear.
 - Direction of sync: generic wording and feature text belong in the repo; server-specific branding stays server-local. When a production-only edit turns out to be generally useful, port it back into the repo instead of leaving it as drift.
 - Do not hardcode host environment facts (timezone, server names, entry invite codes) into locale text; derive them at runtime (see the check-in footer `{tz_label}`) or keep them in per-server config.
@@ -110,6 +111,7 @@ Never commit real YAML configs, real JSON configs, `tools/migration_db_seed.json
 - Several managers use persistent async connections. If a one-shot script creates one, close it explicitly before exiting.
 - DB schema migrations use `bot/utils/schema_migrations.py` where needed.
 - Before touching the local or production DB, back it up.
+- Online backups use `bot.utils.db_backup.create_database_backup`. For paid state changes shared with Shop, use `ShopDatabaseManager.write_transaction` and `apply_balance_change` on the same connection. Keep Discord I/O outside the write transaction.
 - PrivateRoom renewal semantics: a normal renewal extends from the current `end_date`; a stale active room whose `end_date` is already in the past extends from the current time, so a user is never charged for days that have already elapsed.
 
 ## Logging Rule
@@ -183,6 +185,8 @@ uv sync --frozen --dry-run --extra test --extra lint --python 3.12.3
 
 ## Testing Strategy
 
+Test the intended outcome. When a requirement is clarified, update the original expectation. Do not add a separate test that only rejects a previous mistaken implementation. Reuse an existing flow or parameterize it for equivalent inputs. Keep distinct coverage for permissions, concurrency, retries, migrations and data integrity.
+
 Current pytest smoke coverage includes:
 
 - Config templates and runtime cog metadata.
@@ -206,7 +210,7 @@ Current pytest smoke coverage includes:
 - Welcome / Games fake interaction flow for Welcome DM, SpyMode, and DnD roll response.
 - CheckStatus / Backup fake interaction flow for Where Is, voice status, log tail, and manual backup.
 - InviteGuard cleanup and leaderboard logic for expired invite deletion, dry-run, invite-code whitelist, creator whitelist, missing `created_at`, per-invite failure isolation, invite-link sync, member-join attribution, rejoin lockout, Components v2 leaderboard refresh/create commands, and Shop point rewards for valid invites.
-- InviteGuard pooled attribution and batch settlement: `on_member_join` now enqueues into `_pending_joins` and a single background task settles the batch after `attribution_batch_window_seconds`; `_invite_cache_lock` serializes every fetch/diff/persist critical section (`sync_invite_links` / `_sync_invite_links_locked`, `initialize_invite_cache`, `_settle_pending_joins`) so a concurrent leaderboard sync cannot steal a join's invite-use delta. Covered: single-invite multi-member full attribution (`invited_count`), same-window multi-invite pooled credit (`pooled_count` + per-inviter reward), total-delta mismatch/ignored-invite/self-invite/already-locked-member fallback to ambiguous with zero reward, `pooled_attribution_enabled=false` legacy fallback, leaderboard ordering by `invited_count + pooled_count`, `/invite_check_user` exposing `pooled_count`, a lock-serialization smoke test proving a concurrent `sync_invite_links` waits for an in-flight settlement, and a regression test proving members who join while a settlement is mid-await are settled by the same task loop instead of stranding in the queue (the settlement task loops until `_pending_joins` is empty, with no await between the emptiness check and task completion).
+- InviteGuard settles concurrent joins in batches. The attribution baseline belongs to settlement, so scheduled and manual leaderboard refreshes preserve unconsumed uses. Locked rejoining members participate in the batch but cannot earn duplicate credit. Validate direct and pooled counts, ignored and ambiguous joins, missed or delayed synchronization, and in-flight arrivals. InviteGuard v4 commits pending points with attribution and retries payment through a stable Shop transaction key. Historical counts do not trigger payments.
 - InviteGuard reward notification DM: after reward points are actually credited, the inviter receives a Components v2 DM (Container with locale-backed title/body, separators, `resources/images/invite_reward.png` MediaGallery attachment, total-invite-count footer, plus a top-level ActionRow link button jumping to the leaderboard panel message). Sending is gated on `reward_notification_enabled` and a valid leaderboard panel (runtime or configured channel + message id); notification failures (Forbidden, HTTPException, missing image) never affect attribution or points. Covered: DM view structure and link URL, invalid-panel and disabled-config skips, pooled per-inviter `body_pooled` summary notifications, Forbidden isolation, zero-points skip, and attribution-then-points-then-DM ordering.
 - InviteGuard monthly leaderboard: a shared panel shows the current top ten, lifetime rankings, and the previous calendar month's settled champion. The initial lifetime totals are imported into the activation month once; later credits use attribution timestamps and are stored atomically with lifetime counts. `Europe/Berlin` midnight boundaries handle DST, frozen monthly results survive restarts, Shop transaction keys prevent duplicate payouts, and notification claims prevent automatic duplicate DMs after an uncertain send. Tests cover opening-balance import, year/DST boundaries, bot filtering, Top 10 rewards, offline catch-up, account lookup failures, payment recovery, and DM failure isolation.
 - Temporary JSON-to-YAML migration smoke.
@@ -219,7 +223,7 @@ Current pytest smoke coverage includes:
 Current P3-9 status:
 
 - Done: current fake interaction flow list is complete for PrivateRoom, Shop, Tickets, Ban, VoiceChannel, Giveaway, Role / Signature, Achievement / Rank, Welcome / Games, CheckStatus / Backup, and InviteGuard.
-- Current baseline: `215 passed, 1 warning`.
+- Current results and verification scope are recorded in [the reliability plan](docs/refactoring/RELIABILITY_PLAN.md).
 - Next default target: targeted real test-server validation for new changes / side-effect paths only when explicitly approved.
 - Add more fake interaction tests only for new bugs, payload replay work, or new features.
 

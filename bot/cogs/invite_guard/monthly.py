@@ -1,13 +1,16 @@
 """Monthly invite settlement and winner notifications."""
 import hashlib
 import logging
-from dataclasses import replace
 
 import discord
 
 from bot.utils import fmt_guild, fmt_user
 from bot.utils.i18n import t
 from bot.utils.invite_months import month_key
+
+from .leaderboard import human_rows, panel_ids
+from .rewards import reward_file
+from .views import reward_view
 
 
 MONTHLY_REWARD_IMAGES = {
@@ -25,13 +28,14 @@ def build_reward_view(cog, reward, settings, *, guild_name: str, with_image: boo
              placement=placement, count=reward['total_count'], points=reward['points'])
     if preview:
         body = t('invite_guard.monthly.preview') + '\n\n' + body
-    return cog._build_reward_notification_view(
+    channel_id, message_id = panel_ids(cog, settings)
+    return reward_view(
         title=t('invite_guard.monthly.notification_title', month=month),
         body=body,
         footer=t('invite_guard.monthly.notification_footer', year=year, month=month),
         guild_id=settings.guild_id,
-        channel_id=cog._runtime_leaderboard_channel_id or settings.channel_id,
-        message_id=cog._runtime_leaderboard_message_id or settings.message_id,
+        channel_id=channel_id,
+        message_id=message_id,
         with_image=with_image,
     )
 
@@ -44,7 +48,7 @@ async def send_reward_notification(cog, reward, settings, *, preview: bool = Fal
     if guild is None:
         guild = await cog.bot.fetch_guild(settings.guild_id)
     image_name = MONTHLY_REWARD_IMAGES.get(reward['rank'], 'invitation_no4-10.png')
-    file = cog._build_reward_notification_file(replace(settings, reward_notification_image=image_name))
+    file = reward_file(image_name)
     try:
         view = build_reward_view(cog, reward, settings, guild_name=guild.name,
                                  with_image=file is not None, preview=preview)
@@ -77,7 +81,7 @@ async def settle_months(cog, settings, now=None):
             # credit can be appended after the winners have been frozen.
             async with cog._invite_cache_lock:
                 candidates = await cog.monthly_db.get_leaderboard(settings.guild_id, key, settings.monthly_timezone)
-                winners = await cog._filter_human_leaderboard_rows(candidates, 10, strict=True)
+                winners = await human_rows(cog.bot, settings.guild_id, candidates, 10, strict=True)
                 if await cog.monthly_db.freeze_results(settings.guild_id, key, winners, now):
                     logging.info('[InviteMonthly] Settled month=%s for %s, winners=%s.',
                                  key, fmt_guild(settings.guild_id), len(winners))
@@ -88,7 +92,8 @@ async def settle_months(cog, settings, now=None):
                 try:
                     await cog.shop_db.update_user_balance_with_record(
                         reward['user_id'], reward['points'], 'invite_monthly_reward', cog.bot.user.id,
-                        f"Monthly invite leaderboard {reward['month']}: rank {reward['rank']}, {reward['total_count']} invites",
+                        f"Monthly invite leaderboard {reward['month']}: rank {reward['rank']}, "
+                        f"{reward['total_count']} invites",
                         idempotency_key=f"invite-monthly:{settings.guild_id}:{reward['month']}:{reward['user_id']}",
                     )
                     await cog.monthly_db.mark_paid(reward, now)
@@ -96,10 +101,7 @@ async def settle_months(cog, settings, now=None):
                     logging.exception('[InviteMonthly] Reward payment failed for %s, month=%s; will retry.',
                                       fmt_user(reward['user_id']), reward['month'])
                     continue
-            panel_ready = (cog._runtime_leaderboard_channel_id or settings.channel_id) and (
-                cog._runtime_leaderboard_message_id or settings.message_id
-            )
-            if not panel_ready or not settings.reward_notification_enabled:
+            if not all(panel_ids(cog, settings)) or not settings.reward_notification_enabled:
                 continue
             if not await cog.monthly_db.claim_notification(reward):
                 continue

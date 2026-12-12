@@ -18,10 +18,10 @@ Bird Bot 通过 `run.py` 启动：
 3. 环境加载完成后再导入 `bot.main.run_bot()`。
 4. 读取并验证 `bot/config/main.yaml`。
 5. 明确启用成员、消息内容、语音状态、服务器消息和服务器反应 Intent；Presence Intent 保持关闭。
-6. 遍历 `bot.main.COG_SPECS`，跳过已禁用或缺少必需配置的 cog。
-7. 初始化每个已加载 cog、数据库管理器、持久化视图和后台任务。
-8. 同步应用命令。
-9. 关闭时先停止 cog 任务，再关闭保留的数据库管理器。
+6. 按 `bot.main.COG_SPECS` 加载启用项，区分主动禁用、配置异常、加载失败和成功。
+7. 在 `cog_load` 中初始化数据库和后台任务。依赖 Discord 缓存的工作等客户端就绪后执行。
+8. 启用项全部就绪后发布全局命令，成功后再清理服务器级副本。管理频道的 `!synccommands` 使用同一检查。
+9. 加载失败、卸载或退出时，先取消并等待相关任务，再关闭不再被其他模块引用的数据库连接。
 
 `COG_SPECS` 是现役模块注册表。新增或移除模块时，必须同时更新代码、配置模板、locale 文件、测试和用户文档。
 
@@ -44,6 +44,15 @@ bot/
 - 按需增加 `embeds.py`、`service.py` 或 `full_message.py` 等专用工具。
 
 Cog 负责协调 Discord 交互。持久化数据访问归属于 `bot/utils/` 下对应功能的数据库管理器；跨功能复用的行为归属于共享工具。
+
+### 四个主要业务包
+
+| 包 | 职责分配 | 修改时需要保留的行为 |
+|---|---|---|
+| [invite_guard](../../bot/cogs/invite_guard) | `settings.py` 解析配置，`links.py` 转换邀请码数据，`cleanup.py` 管理清理规则。`leaderboard.py`、`views.py` 负责榜单和通知展示，`attribution.py`、`rewards.py`、`monthly.py` 分别处理归因、付款和月结。 | 已知码只在归因结算时推进计数。榜单同步可以补齐缺失计数。月结遇到账号查询故障时推迟，普通榜单可跳过该行。 |
+| [privateroom](../../bot/cogs/privateroom) | `offers.py` 计算价格和生成确认提示，`store.py` 管理商品配置和素材，`checkout.py` 复核订单，`lifecycle.py` 检查和操作频道，`notifications.py` 负责回执与提醒。 | 购买、恢复、续费、撤销、过期和渐变月卡使用同一用户锁。付款成功后的频道消息和私信分别处理。 |
+| [tickets](../../bot/cogs/tickets) | `service.py` 处理建单、接单、加人及结单，`notifications.py` 管理成员通知与日志，`recovery.py` 管理控件恢复。 | 两个入口共享状态变更，仍各自保留权限及通知规则。数据库通过条件写入确定唯一接单人。 |
+| [ban](../../bot/cogs/ban) | `service.py` 执行处罚，`spam.py` 处理自动防御，`scheduler.py` 管理解封任务，`views.py` 生成消息。 | 同服同一成员的操作串行。旧计时器必须同时匹配数据库记录和截止时间才能执行。 |
 
 ## 数据归属
 
@@ -79,7 +88,9 @@ ID、路径、颜色、时间格式、数值限制和功能元数据放在配置
 - 在功能查询前验证数据库可读；
 - 生产环境设置 `DCGSH_DB_REQUIRE_ENCRYPTION=1` 时强制要求密钥。
 
-各功能管理器负责 schema 创建和查询。跨版本 schema 修改使用 `bot.utils.schema_migrations`。部分管理器会保持异步连接，因此关闭阶段会从已加载 cog 收集这些管理器，在后台循环停止后逐一关闭。
+各功能管理器负责建表和查询，跨版本迁移使用 `bot.utils.schema_migrations`。签到、补签、私人房新购与续费和渐变月卡使用 `ShopDatabaseManager.write_transaction`。同一连接提交业务记录、余额和流水。Discord 请求在写事务外执行。
+
+InviteGuard v4 迁移新增 `invite_pending_rewards`。确认归因与登记奖励同时提交，积分入账并确认后移除对应待发记录。第三阶段模块拆分无需额外迁移。
 
 ### 数据库管理器
 
@@ -123,6 +134,7 @@ Bird Bot 同时使用 embed 和 Discord Components v2。持久化面板会把频
 | `channel_validator.py` | 默认管理员频道检查，以及 context/interaction 的语音状态验证 |
 | `components_v2.py` | Components v2 通用构建和 payload 工具 |
 | `db_connect.py` | 明文 SQLite 和 SQLCipher 的统一连接入口 |
+| `db_backup.py` | 一致性在线快照、重新打开校验、原子发布和按文件名轮转 |
 | `db_lifecycle.py` | 发现并按顺序关闭数据库管理器 |
 | `file_utils.py` | 目录树、归档、大小检查和临时文件清理 |
 | `i18n.py` | 运行时 locale 查找 |
@@ -169,7 +181,15 @@ Bird Bot 同时使用 embed 和 Discord Components v2。持久化面板会把频
 
 ## 生产环境定制
 
-仓库提供通用 locale 文案和图片。生产 clone 可以为自己的社区修改 `bot/locales/` 和 `resources/images/` 下的 tracked 文件，同时保持真实 YAML 配置为 ignored。
+定制文案写在仓库根目录的 `local/locales/<lang>/<模块>.yaml`。例如只调整本服补签提醒，在 `local/locales/zh_CN/shop.yaml` 写入以下一行。
+
+```yaml
+makeup_already_checked_in: "{date} 已经签过了，积分余额保持不变。"
+```
+
+加载器按键合并本服文案和同语言的 `bot/locales/`，包括 `commands.yaml`。未指定的键沿用部署现有文案，运行时回复缺失时再回退到 `zh_CN`。占位符名称、格式和转换方式须与原文一致。未知键和不兼容的覆盖会产生警告，其余有效键照常加载。修改后重启。
+
+签到图、欢迎图、邀请奖励图、渐变商店横幅和图标可按 `resources/images/` 下的相对路径放到 `local/images/`，例如 `local/images/checkin.png`。缺少文件时使用原图。已有应用表情不会被覆盖。两个本地目录均由 Git 忽略，部署时须单独备份。现有已跟踪的定制文件仍可使用，升级不会自动搬移或改写它们。
 
 升级时先 `git stash`，拉取上游变更，再恢复 stash 并主动解决内容冲突。生产 checkout 包含本地内容修改时，切勿执行 `git reset --hard` 或其他强制覆盖式更新。
 

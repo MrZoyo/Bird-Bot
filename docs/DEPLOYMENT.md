@@ -4,6 +4,19 @@
 
 用户已授权：正常改动测试通过后，推进一个补丁版本、推送仓库，再依次更新欧服和美服。项目使用三段式版本号，因此“前进 0.01”对应 `2.0.11` → `2.0.12`。以下流程是默认更新方式。功能更新可以递增次版本，例如 `2.0.12` → `2.1.0`。
 
+## 从 2.1.1 升级到 2.2.0
+
+1. 备份数据库、密钥和本服内容，包括 `local/locales/`、`local/images/` 及原有已跟踪的定制文件。覆盖目录可选，见[配置示例](zh-CN/ARCHITECTURE.md#生产环境定制)。合并 `main.yaml`、`backup.yaml`、`shop.yaml`、`privateroom.yaml`、`tickets.yaml` 和 `ban.yaml` 的新增 locale 键，核对 `commands.yaml` 中 `privateroom_ban` 的说明。
+2. 在隔离副本演练 InviteGuard v3 → v4，核对原有邀请总数、月度计数和积分流水。新表 `invite_pending_rewards` 初次创建为空。再次初始化应保留现有待发记录，不能根据旧计数补发积分。
+3. 核对启用项及对应配置。加载不完整时命令同步会暂停。修复配置后重新启动，检查命令、工单、商店面板和待发奖励。定时与手动备份均应能单独恢复并读出已提交数据。
+4. 回退前保留当前库和新表。旧版不会处理待发奖励，须保留这些记录供恢复新版后重试。避免恢复旧工单扫描和直接复制在线库的行为。不要用迁移前的备份覆盖已写入新业务数据的库。
+
+**私人房**　此次结账修复无需迁移房间表。旧库只记录是否停用，不能区分历史误停用和管理员撤销。先核对原订单、流水及管理员操作，避免批量激活或向用户重复收费。日志出现 `Manual cleanup required for unpaid room` 时，按频道和房主 ID 核对数据库及实际频道，确认没有生效订单后再清理。
+
+**从内部 2.1.2 RC2 继续验证**　第三阶段没有增加迁移或依赖。已有定制文案要补齐 `privateroom.messages.booster_bonus_title`、`privateroom.messages.booster_bonus_hours`、`tickets.messages.admin_save_failed`、`ban.tempban_untracked` 和 `ban.settings_save_failed`。启动后核对临时封禁恢复与管理员权限，检查 `Manual review required` 日志。手动临封已执行但未成功登记时，核对 Discord 实际状态和到期安排。
+
+**部署脚本兼容性**　旧版发布脚本包含版本、迁移和测试数断言，不能直接复用。对比 `pyproject.toml` 时，除项目版本外应只有 Ruff 规则新增 `F401`、`F811`、`F821`、`F841`，锁文件仅项目版本改变。验收时应检查本次启动产生的日志。全功能部署预期 `Loaded 16 cogs`、`Startup sync: 84 global commands synced.`、`Logged in as` 及各面板恢复记录。检查 `TicketsCog: Ticket view recovery` 的 `failed=0` 和 `complete=True`。已归档工单会注册按钮并跳过编辑，因此已注册数量可以高于已更新数量。遇到 `Command sync skipped`、`Startup command sync failed` 或持续恢复失败时暂停下一台，核对配置、权限和错误日志。
+
 ## 2.1.1 渐变昵称升级
 
 从 2.1.0 升级无需数据库迁移或依赖变更。保留现有三色配置即可继续原布局。如需萤火，先按[商店说明](zh-CN/FEATURES.md#privateroomcog)核对身份权限、频道覆盖和层级，再填写 `gradient.role_ids.firefly`。合并本服 `privateroom.yaml` 文案时保留定制标题，补齐 `gradient.firefly`、`store.banner_four`，更新 `gradient.quote`。核对原商店消息的 2×2 横幅、四个选色按钮及应用表情。回退到 2.1.0 前移除新增的 `firefly` 配置键，旧版只接受三个键。

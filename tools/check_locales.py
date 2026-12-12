@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Static locale-key consistency checker (P1-4 companion).
+"""Check locale keys in bot/main.py and all packages under bot/cogs/.
 
-Walks ``bot/cogs/*.py`` for two patterns and cross-references their keys
-against the YAML locale files under ``bot/locales/zh_CN/``:
+Scans the bot entry point and feature packages for literal calls and
+checks the selected language's YAML files under ``bot/locales/``.
 
 1. ``t('cog.path')`` / ``t("cog.path")`` — runtime i18n calls handled by
    ``bot.utils.i18n.t``. Each key must resolve to a string leaf in the
@@ -14,10 +14,10 @@ against the YAML locale files under ``bot/locales/zh_CN/``:
 
 For each lang directory under ``bot/locales/`` the checker reports:
 
-* ``MISSING`` — a cog references a key that the locale file does not
+* ``MISSING`` — the bot references a key that the locale file does not
   provide (a string leaf). These become runtime ``KeyError`` (for ``t()``)
   or ``Slash translator miss`` warnings at ``tree.sync`` time.
-* ``ORPHAN`` — a locale string is not referenced by any cog. Informational;
+* ``ORPHAN`` — a locale string is not referenced by the bot. Informational,
   dead translations cost maintenance but don't break anything.
 
 Dynamic lookups (``t(key_from_variable)``, conditional ternaries inside
@@ -42,6 +42,7 @@ from ruamel.yaml import YAML
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+MAIN_FILE = REPO_ROOT / 'bot' / 'main.py'
 COGS_DIR = REPO_ROOT / 'bot' / 'cogs'
 LOCALES_DIR = REPO_ROOT / 'bot' / 'locales'
 
@@ -55,15 +56,10 @@ _LOCALE_STR_KEY_RE = re.compile(
 
 
 def extract_cog_keys() -> Tuple[Set[str], Set[str]]:
-    """Return (t_keys, locale_str_keys) found under ``bot/cogs/`` (recursive).
-
-    Uses rglob so that split-cog packages (e.g. ``bot/cogs/tickets/``)
-    are scanned as thoroughly as flat cog modules — `t()` calls inside
-    ``cog.py`` / ``views.py`` / ``modals.py`` of a package must all count.
-    """
+    """Return (t_keys, locale_str_keys) for global commands and all cog packages."""
     t_keys: Set[str] = set()
     loc_keys: Set[str] = set()
-    for path in sorted(COGS_DIR.rglob('*.py')):
+    for path in (MAIN_FILE, *sorted(COGS_DIR.rglob('*.py'))):
         if '__pycache__' in path.parts:
             continue
         src = path.read_text(encoding='utf-8')
@@ -141,7 +137,7 @@ def check(lang: str, verbose: bool = False) -> int:
         print(f"locale dir not found: {lang_dir}", file=sys.stderr)
         return 1
 
-    print(f"Scanning cogs under {COGS_DIR}…")
+    print(f"Scanning {MAIN_FILE} and {COGS_DIR}…")
     t_keys, loc_keys = extract_cog_keys()
     print(f"  t() keys        : {len(t_keys)}")
     print(f"  locale_str keys : {len(loc_keys)}")
@@ -152,7 +148,7 @@ def check(lang: str, verbose: bool = False) -> int:
     total_missing = 0
 
     # --- t() side: per-cog lookup across cog-named YAML files ----------
-    print("\nChecking t() keys against per-cog locale files:")
+    print("\nChecking t() keys against locale files:")
     by_ns: Dict[str, Set[str]] = {}
     for k in t_keys:
         ns = k.split('.', 1)[0]

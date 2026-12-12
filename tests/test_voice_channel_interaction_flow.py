@@ -1,10 +1,9 @@
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import SimpleNamespace
 
-import discord
+import pytest
 
-from bot.cogs.create_invitation import full_message
 from bot.cogs.voice_channel import views as voice_views
 from bot.cogs.voice_channel.views import RoomControlPanelView
 
@@ -21,12 +20,6 @@ VOICE_TEXT = {
     "voicechannel.control_panel.buttons.soundboard_label": "Soundboard",
     "voicechannel.control_panel.messages.unlock_success": "unlocked",
     "voicechannel.control_panel.messages.lock_success": "locked",
-    "voicechannel.control_panel.messages.full_success": "full ok",
-    "voicechannel.control_panel.messages.full_no_invitation": "no invitation",
-    "voicechannel.control_panel.messages.full_channel_not_found": "channel not found",
-    "voicechannel.control_panel.messages.full_message_deleted": "message deleted",
-    "voicechannel.control_panel.messages.full_no_permission": "no permission",
-    "voicechannel.control_panel.messages.full_error": "full error",
     "voicechannel.control_panel.messages.soundboard_enabled": "soundboard enabled",
     "voicechannel.control_panel.messages.soundboard_disabled": "soundboard disabled",
     "voicechannel.control_panel.messages.not_in_voice": "not in voice",
@@ -37,22 +30,13 @@ VOICE_TEXT = {
     "voicechannel.control_panel.messages.unknown_error": "unknown error",
 }
 
-INVITATION_TEXT = {
-    "invitation.roomfull_title": "[FULL]",
-    "invitation.invite_embed_content_edited": (
-        "voice={name}; url={url}; user={mention}; time={time}"
-    ),
-}
-
 
 class FakeResponse:
     def __init__(self, events):
         self.events = events
-        self.deferred = []
 
     async def defer(self, *, ephemeral=False, **kwargs):
         self.events.append(("defer", ephemeral))
-        self.deferred.append({"ephemeral": ephemeral, **kwargs})
 
 
 class FakeFollowup:
@@ -144,85 +128,8 @@ class FakeVoiceDB:
         self.soundboard_updates.append((channel_id, enabled))
 
 
-class FakeTeamupDB:
-    def __init__(self, events, last_invitation):
-        self.events = events
-        self.last_invitation = last_invitation
-        self.removed_invalid = []
-
-    async def get_last_invitation_by_voice_channel(self, voice_channel_id):
-        self.events.append(("db_last_invitation", voice_channel_id))
-        return self.last_invitation
-
-    async def remove_invalid_invitation(self, voice_channel_id):
-        self.events.append(("db_remove_invalid", voice_channel_id))
-        self.removed_invalid.append(voice_channel_id)
-
-
-class FakeTeamupCog:
-    def __init__(self, events, last_invitation):
-        self.events = events
-        self.db_manager = FakeTeamupDB(events, last_invitation)
-        self.removed_from_display = []
-
-    async def remove_teamup_from_display(self, user_id, voice_channel_id):
-        self.events.append(("remove_display", user_id, voice_channel_id))
-        self.removed_from_display.append((user_id, voice_channel_id))
-
-
-class FakeTextChannel:
-    def __init__(self, channel_id, message, events):
-        self.id = channel_id
-        self.name = "teamup"
-        self.message = message
-        self.events = events
-
-    async def fetch_message(self, message_id):
-        self.events.append(("fetch_message", self.id, message_id))
-        return self.message
-
-
-class FakeInvitationMessage:
-    id = 444
-    channel = SimpleNamespace(id=333, name="teamup")
-
-    def __init__(self, embed, events):
-        self.embeds = [embed]
-        self.events = events
-        self.edits = []
-
-    async def edit(self, *, embed=None, view=None, **kwargs):
-        self.events.append(("invitation_edit", embed.title if embed else None, view))
-        self.edits.append({
-            "embed": embed,
-            "view": view,
-            **kwargs,
-        })
-
-
-class FakeBot:
-    def __init__(self, *, voice_channel, text_channel=None, teamup_cog=None):
-        self.user = SimpleNamespace(avatar=None)
-        self.voice_channel = voice_channel
-        self.text_channel = text_channel
-        self.teamup_cog = teamup_cog
-
-    def get_channel(self, channel_id):
-        if channel_id == self.voice_channel.id:
-            return self.voice_channel
-        if self.text_channel and channel_id == self.text_channel.id:
-            return self.text_channel
-        return None
-
-    def get_cog(self, name):
-        if name == "TeamupDisplayCog":
-            return self.teamup_cog
-        return None
-
-
 def _install_translations(monkeypatch):
     monkeypatch.setattr(voice_views, "t", lambda key: VOICE_TEXT[key])
-    monkeypatch.setattr(full_message, "t", lambda key: INVITATION_TEXT[key])
     monkeypatch.setattr(
         voice_views.config,
         "get_config",
@@ -246,7 +153,10 @@ def _build_view(monkeypatch, events, *, soundboard_enabled=True, room_type="publ
     voice_channel = FakeVoiceChannel(222, events)
     creator = FakeUser(123, "Creator", "creator", "<@123>", voice=_voice_state(222))
     db = FakeVoiceDB(events)
-    bot = FakeBot(voice_channel=voice_channel)
+    bot = SimpleNamespace(
+        user=SimpleNamespace(avatar=None),
+        get_channel=lambda channel_id: voice_channel if channel_id == voice_channel.id else None,
+    )
     view = RoomControlPanelView(
         bot,
         voice_channel,
@@ -258,70 +168,27 @@ def _build_view(monkeypatch, events, *, soundboard_enabled=True, room_type="publ
     return view, bot, voice_channel, creator, db
 
 
-def test_lock_button_sets_private_permissions_db_and_refreshes_panel(monkeypatch):
+@pytest.mark.parametrize("initial, action, expected, connect, color, feedback", [
+    ("public", "lock_callback", "private", False, 0xAA0000, "locked"),
+    ("private", "unlock_callback", "public", True, 0x00AA00, "unlocked"),
+])
+def test_room_access_updates_permissions_db_and_panel(monkeypatch, initial, action, expected, connect, color, feedback):
     async def scenario():
         events = []
-        view, _, voice_channel, creator, db = _build_view(monkeypatch, events)
+        view, _, voice_channel, creator, db = _build_view(monkeypatch, events, room_type=initial)
         panel_message = FakePanelMessage(events)
-        interaction = FakeInteraction(
-            user=creator,
-            message=panel_message,
-            events=events,
-        )
+        interaction = FakeInteraction(user=creator, message=panel_message, events=events)
 
-        await view.lock_callback(interaction)
+        await getattr(view, action)(interaction)
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "defer",
-            "set_permissions",
-            "db_set_room_type",
-            "panel_edit",
-            "followup",
+        assert [event[0] for event in events] == [
+            "defer", "set_permissions", "db_set_room_type", "panel_edit", "followup",
         ]
-        assert voice_channel.permission_calls[0]["connect"] is False
-        assert db.room_type_updates == [(222, "private")]
-        assert view.room_type == "private"
-        assert panel_message.edits[0]["embed"].color.value == 0xAA0000
-        assert interaction.followup.messages[0] == {
-            "content": "locked",
-            "ephemeral": True,
-        }
-
-    asyncio.run(scenario())
-
-
-def test_unlock_button_sets_public_permissions_db_and_refreshes_panel(monkeypatch):
-    async def scenario():
-        events = []
-        view, _, voice_channel, creator, db = _build_view(
-            monkeypatch,
-            events,
-            room_type="private",
-        )
-        panel_message = FakePanelMessage(events)
-        interaction = FakeInteraction(
-            user=creator,
-            message=panel_message,
-            events=events,
-        )
-
-        await view.unlock_callback(interaction)
-
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "defer",
-            "set_permissions",
-            "db_set_room_type",
-            "panel_edit",
-            "followup",
-        ]
-        assert voice_channel.permission_calls[0]["connect"] is True
-        assert db.room_type_updates == [(222, "public")]
-        assert view.room_type == "public"
-        assert panel_message.edits[0]["embed"].color.value == 0x00AA00
-        assert interaction.followup.messages[0]["content"] == "unlocked"
-        assert interaction.followup.messages[0]["ephemeral"] is True
+        assert voice_channel.permission_calls[0]["connect"] is connect
+        assert db.room_type_updates == [(222, expected)]
+        assert view.room_type == expected
+        assert panel_message.edits[0]["embed"].color.value == color
+        assert interaction.followup.messages == [{"content": feedback, "ephemeral": True}]
 
     asyncio.run(scenario())
 
@@ -406,9 +273,3 @@ def test_soundboard_button_rejects_non_owner_before_channel_lookup(monkeypatch):
         assert db.soundboard_updates == []
 
     asyncio.run(scenario())
-
-
-# Full-button state/style flows are covered with the real lifecycle/database in test_invitation_lifecycle.py.
-
-
-# Empty-invitation handling is covered with the real database in test_invitation_lifecycle.py.

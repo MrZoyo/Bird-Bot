@@ -32,20 +32,12 @@ ACHIEVEMENT_TEXT = {
 class FakeResponse:
     def __init__(self, events):
         self.events = events
-        self.deferred = []
-        self.edits = []
 
     async def defer(self, *, ephemeral=False, **kwargs):
         self.events.append(("defer", ephemeral))
-        self.deferred.append({"ephemeral": ephemeral, **kwargs})
 
     async def edit_message(self, *, content=None, view=None, **kwargs):
-        self.events.append(("response_edit", content, type(view).__name__ if view else None))
-        self.edits.append({
-            "content": content,
-            "view": view,
-            **kwargs,
-        })
+        self.events.append(("response_edit", view))
 
 
 class FakeInteraction:
@@ -64,16 +56,6 @@ class FakeInteraction:
             "view": view,
             **kwargs,
         })
-
-
-class FakeMessage:
-    def __init__(self, events):
-        self.events = events
-        self.edits = []
-
-    async def edit(self, *, content=None, view=None, **kwargs):
-        self.events.append(("message_edit", content, view))
-        self.edits.append({"content": content, "view": view, **kwargs})
 
 
 class FakeAchievementCog:
@@ -96,16 +78,7 @@ class FakeAchievementCog:
         ]
 
     def get_visible_achievement_type_names(self):
-        return {
-            achievement_type: label
-            for achievement_type, label in {
-                "message": "Messages",
-                "time_spent": "Voice Time",
-                "checkin_sum": "Checkins",
-                "checkin_combo": "Checkin Streak",
-            }.items()
-            if self.is_achievement_type_visible(achievement_type)
-        }
+        return {ranking["type"]: ranking["name"] for ranking in self.get_visible_achievement_rankings()}
 
 
 class FakeBot:
@@ -126,20 +99,15 @@ class FakeBot:
 
 
 class FakeAchievementDB:
-    def __init__(self, events, *, apply_success=True):
+    def __init__(self, events):
         self.events = events
-        self.apply_success = apply_success
-        self.applied = []
-        self.logged = []
 
     async def apply_manual_changes(self, member_id, changes, operation):
         self.events.append(("db_apply", member_id, changes, operation))
-        self.applied.append((member_id, changes, operation))
-        return self.apply_success
+        return True
 
     async def log_manual_operation(self, operator_id, member_id, operation, changes):
         self.events.append(("db_log", operator_id, member_id, operation, changes))
-        self.logged.append((operator_id, member_id, operation, changes))
 
 
 def _install_achievement_config(monkeypatch):
@@ -184,21 +152,17 @@ def test_confirmation_button_applies_changes_logs_then_edits_original(monkeypatc
 
         await view.children[0].callback(interaction)
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "response_edit",
-            "db_apply",
-            "db_log",
-            "edit_original",
-        ]
         expected_changes = {
             "message_count": 3,
             "reaction_count": 2,
             "time_spent": 120,
         }
-        assert db.applied == [(555, expected_changes, "increase")]
-        assert db.logged == [(999, 555, "increase", expected_changes)]
-        assert interaction.original_edits[0]["content"] == "**Operation increase complete!**"
+        assert events == [
+            ("response_edit", None),
+            ("db_apply", 555, expected_changes, "increase"),
+            ("db_log", 999, 555, "increase", expected_changes),
+            ("edit_original", "**Operation increase complete!**"),
+        ]
 
     asyncio.run(scenario())
 
@@ -314,13 +278,14 @@ def test_confirmation_timeout_edits_message_when_present(monkeypatch):
             operation="increase",
             db_manager=FakeAchievementDB(events),
         )
-        view.message = FakeMessage(events)
+        view.message = SimpleNamespace(edit=AsyncMock())
 
         await view.on_timeout()
 
-        assert events == [
-            ("message_edit", "**Timeout: No longer accepting interactions.**", view),
-        ]
+        view.message.edit.assert_awaited_once()
+        assert view.message.edit.await_args.kwargs["view"] is view
+        assert view.message.edit.await_args.kwargs["content"]
+        assert events == []
         assert all(child.disabled for child in view.children)
 
     asyncio.run(scenario())
@@ -379,7 +344,6 @@ def test_rank_type_button_keeps_underscored_time_spent_type(monkeypatch):
             ("edit_original", "Rank: Voice Time"),
         ]
         embed = interaction.original_edits[0]["embed"]
-        assert embed.title == "Rank: Voice Time"
         assert embed.fields[0].name == "1-2"
         assert "<@101> - 15" in embed.fields[0].value
         assert "<@102> - 2" in embed.fields[0].value

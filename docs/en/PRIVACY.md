@@ -46,6 +46,7 @@ panels, track progress, and continue scheduled tasks after restart.
 - Ban features: user IDs, guild IDs, moderator IDs, ban reasons, unban timestamps, active/inactive state, and Discord delete-message-day setting.
 - Giveaways: giveaway IDs, channel/message IDs, creator IDs, prize/description text, participant IDs, winner IDs, requirements, and end state.
 - Invite guard and leaderboard: guild/user IDs, inviter user IDs, invite codes, invite channel IDs, invite use counts, attribution status, join/leave counters, leaderboard message/channel IDs, and ignored/active invite-link state. Invite rewards are recorded in the Shop balance and transaction tables.
+- Pending invitation payments retain guild and inviter IDs, the joining member ID when known, count, points, note and creation time. Payment confirmation removes the pending record. The Shop ledger retains a unique reward key to prevent duplicate payments.
 - Monthly invite rankings additionally retain the activation month and timezone, timestamped credit amounts and sources, monthly settlement times, winners' ranks/counts/points, payment timestamps, and DM delivery status/message IDs. Unique Shop transaction keys identify monthly rewards and prevent duplicate credits after retries.
 - Check-status samples: timestamped aggregate voice counts and active channel counts.
 - Config tables: feature setup state such as ticket types, voice-channel rules, game-type mapping, and panel message locations.
@@ -72,10 +73,10 @@ Logs identify Discord entities with names and IDs so server operators can
 debug moderation and room-management issues. The log retention count is
 controlled by `log_backup_count`.
 
-`BackupCog` copies the SQLite database every 6 hours and keeps the latest 20
-automatic backups, plus manual backups created through `/backup_now`. If
-database encryption is enabled, these backups remain encrypted because they
-are byte-for-byte copies of the encrypted database file.
+`BackupCog` takes online snapshots every six hours. Manual backups use
+`/backup_now`. Each directory keeps its latest 20 snapshots. SQLCipher
+deployments use the same key for the snapshot. A snapshot is published only
+after it reopens and passes an integrity check. Back up the key separately.
 
 ## Database Encryption
 

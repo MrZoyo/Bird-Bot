@@ -1,10 +1,17 @@
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
-from bot.cogs.privateroom import cog as privateroom_cog
+import discord
+import pytest
+
+from bot.cogs.privateroom import checkout, cog as privateroom_cog, lifecycle, notifications
 from bot.cogs.privateroom.cog import PrivateRoomCog
+from bot.cogs.privateroom.modals import PurchaseModal
+from bot.utils import privateroom_db
 
 
 class FrozenDatetime(datetime):
@@ -47,7 +54,7 @@ class FakeInteraction:
         self.followup = FakeFollowup()
 
 
-@dataclass
+@dataclass(eq=False)
 class FakeUser:
     id: int = 123
     display_name: str = "Zoyo"
@@ -92,43 +99,6 @@ class FakeBot:
         if channel_id == self.channel.id:
             return self.channel
         return None
-
-
-class FakePrivateRoomDB:
-    def __init__(self, *, active_room, persisted_room, events):
-        self.active_room = active_room
-        self.persisted_room = persisted_room
-        self.events = events
-        self.extend_calls = []
-
-    async def get_active_room_by_user(self, user_id):
-        return self.active_room
-
-    async def extend_room_validity(self, room_id, new_end_date):
-        self.events.append(("extend", room_id, new_end_date))
-        self.extend_calls.append((room_id, new_end_date))
-        return self.persisted_room
-
-
-class FakeShopDB:
-    def __init__(self, *, balance, events):
-        self.balance = balance
-        self.events = events
-        self.transactions = []
-
-    async def get_user_balance(self, user_id):
-        return self.balance
-
-    async def update_user_balance_with_record(self, user_id, amount, operation_type, operator_id, description):
-        self.events.append(("charge", user_id, amount, description))
-        self.transactions.append({
-            "user_id": user_id,
-            "amount": amount,
-            "operation_type": operation_type,
-            "operator_id": operator_id,
-            "description": description,
-        })
-        return self.balance + amount
 
 
 class FakeSetupPrivateRoomDB:
@@ -176,99 +146,164 @@ def _install_translations(monkeypatch):
         "privateroom.messages.shop_footer": "Room footer",
     }
     monkeypatch.setattr(privateroom_cog, "t", lambda key: translations[key])
+    for module in (checkout, lifecycle, notifications):
+        monkeypatch.setattr(module, "t", privateroom_cog.t)
     monkeypatch.setattr("bot.cogs.privateroom.views.t", lambda key, **kwargs: translations[key])
 
 
-def _build_cog(*, channel, active_room, persisted_room, balance=2000):
-    events = []
-    cog = object.__new__(PrivateRoomCog)
-    cog.bot = FakeBot(channel)
-    cog.conf = {
-        "renewal_days_threshold": 7,
-        "renewal_extend_days": 31,
-        "check_time_hour": 8,
-    }
-    cog.db = FakePrivateRoomDB(
-        active_room=active_room,
-        persisted_room=persisted_room,
-        events=events,
-    )
-    cog.shop_db = FakeShopDB(balance=balance, events=events)
-    return cog, events
-
-
-def test_advance_renewal_uses_persisted_end_date_before_charging(monkeypatch):
-    async def scenario():
+@asynccontextmanager
+async def room_store(tmp_path, monkeypatch, balance=1000, *, existing=True):
+    if existing:
         _install_translations(monkeypatch)
-        monkeypatch.setattr(privateroom_cog, "datetime", FrozenDatetime)
+    monkeypatch.setattr(checkout, "datetime", FrozenDatetime)
+    monkeypatch.setattr(lifecycle, "datetime", FrozenDatetime)
+    monkeypatch.setattr(privateroom_db, "datetime", FrozenDatetime)
+    settings = {
+        "main": {"guild_id": 1, "db_path": str(tmp_path / "store.db"), "features": {"shop": False}},
+        "privateroom": {"room_duration_days": 31, "check_time_hour": 8, "shop_enabled": not existing},
+        "role": {},
+    }
+    monkeypatch.setattr(privateroom_cog.config, "get_config", lambda name="main", **kw: settings[name])
+    channel = FakeChannel()
+    channel.guild = SimpleNamespace(id=1)
+    channel.type = discord.ChannelType.voice
+    channel.delete = AsyncMock()
+    cog = PrivateRoomCog(FakeBot(channel))
+    cog.send_expiration_notification = AsyncMock()
+    user = FakeUser()
+    interaction = FakeInteraction(user)
+    interaction.id = 42
+    try:
+        await cog.db.initialize_database()
+        await cog.shop_db.initialize_database()
+        await cog.shop_db.update_user_balance(user.id, balance)
+        if existing:
+            await cog.db.create_room(channel.id, user.id, datetime(2026, 2, 1), datetime(2026, 3, 2, 8))
+        else:
+            await cog.db.set_category_id(321)
+            interaction.guild = SimpleNamespace(
+                id=1, default_role=object(), me=object(), get_channel=lambda _: object(),
+                create_voice_channel=AsyncMock(return_value=channel),
+            )
+        yield cog, channel, interaction
+    finally:
+        await cog.shop_db.close()
 
-        user = FakeUser()
-        channel = FakeChannel()
-        active_room = {
-            "room_id": channel.id,
-            "user_id": user.id,
-            "end_date": datetime(2026, 3, 2, 8, 0, 0),
-        }
-        persisted_room = {
-            **active_room,
-            "end_date": datetime(2026, 5, 25, 8, 0, 0),
-        }
-        cog, events = _build_cog(
-            channel=channel,
-            active_room=active_room,
-            persisted_room=persisted_room,
-        )
-        interaction = FakeInteraction(user)
 
-        result = await cog.process_advance_renewal(interaction, cost=520)
+def test_purchase_and_recovery_keep_one_paid_term(tmp_path, monkeypatch):
+    async def scenario():
+        async with room_store(tmp_path, monkeypatch, balance=600, existing=False) as (cog, channel, interaction):
+            user_id = interaction.user.id
 
-        assert result is True
-        assert cog.db.extend_calls == [
-            (channel.id, datetime(2026, 5, 24, 8, 0, 0)),
-        ]
-        assert events[0][0] == "extend"
-        assert events[1][0] == "charge"
-        assert cog.shop_db.transactions[0]["amount"] == -520
-        assert interaction.followup.messages[-1]["content"] == "renewal ok"
-        assert channel.messages[0]["embed"].description.endswith("until=2026-05-25 08:00")
-        assert user.dms[0]["embed"].description == "days=31; until=2026-05-25 08:00"
+            async def submit(cost, previous=None):
+                modal = PurchaseModal(cog, cost, 600, is_restore=previous is not None, old_room=previous)
+                modal.confirmation._value = "yes"
+                await modal.on_submit(interaction)
+
+            # A second checkout spends 50 points while Discord creates the channel.
+            async def create(**kwargs):
+                await cog.shop_db.makeup_checkin(user_id, "2026-04-22", cost=50)
+                return channel
+
+            interaction.guild.create_voice_channel.side_effect = create
+            await submit(600)
+            assert await cog.shop_db.get_user_balance(user_id) == 550
+            assert await cog.db.get_active_rooms_count() == 0
+            channel.delete.assert_awaited_once()
+
+            interaction.guild.create_voice_channel.side_effect = None
+            await submit(550)
+            original = await cog.db.get_active_room_by_user(user_id)
+            assert original["room_id"] == channel.id
+            assert await cog.shop_db.get_user_balance(user_id) == 0
+
+            cog.bot.get_channel = lambda _: None
+            cog.bot.fetch_channel = AsyncMock(side_effect=discord.NotFound(
+                SimpleNamespace(status=404, reason="gone"), {"code": 10003, "message": "Unknown Channel"},
+            ))
+            replacement = FakeChannel(id=888)
+            interaction.guild.create_voice_channel.return_value = replacement
+            await submit(0, original)
+            restored = await cog.db.get_active_room_by_user(user_id)
+            assert restored == {**original, "room_id": replacement.id}
+            assert await cog.shop_db.get_transaction_count(user_id) == 2  # One makeup and one purchase.
+
+            await cog.db.deactivate_room(replacement.id)
+            await submit(0, restored)
+            assert await cog.db.get_active_rooms_count() == 0
+            assert interaction.guild.create_voice_channel.await_count == 3
 
     asyncio.run(scenario())
 
 
-def test_advance_renewal_does_not_charge_when_persisted_end_date_is_expired(monkeypatch):
+def test_paid_renewal_survives_an_earlier_expiry_scan(tmp_path, monkeypatch):
     async def scenario():
-        _install_translations(monkeypatch)
-        monkeypatch.setattr(privateroom_cog, "datetime", FrozenDatetime)
+        async with room_store(tmp_path, monkeypatch) as (cog, channel, interaction):
+            user = interaction.user
+            [candidate] = await cog.db.get_expired_rooms()
+            # Simulate a database-side adjustment. Both receipts must use the persisted term.
+            await cog.shop_db._execute_write("""
+                CREATE TRIGGER adjust_term AFTER UPDATE OF end_date ON privateroom_rooms
+                WHEN NEW.end_date='2026-05-24T08:00:00'
+                BEGIN UPDATE privateroom_rooms SET end_date='2026-05-25T08:00:00' WHERE room_id=NEW.room_id; END
+            """)
+            assert await cog.process_advance_renewal(interaction, cost=520, quote=candidate)
+            assert await cog.shop_db.get_user_balance(user.id) == 480
+            assert await cog.shop_db.get_transaction_count(user.id) == 1
+            assert interaction.followup.messages[-1]["content"] == "renewal ok"
+            assert channel.messages[0]["embed"].description.endswith("until=2026-05-25 08:00")
+            assert user.dms[0]["embed"].description == "days=31; until=2026-05-25 08:00"
 
-        user = FakeUser()
-        channel = FakeChannel()
-        active_room = {
-            "room_id": channel.id,
-            "user_id": user.id,
-            "end_date": datetime(2026, 3, 2, 8, 0, 0),
-        }
-        persisted_room = {
-            **active_room,
-            "end_date": datetime(2026, 4, 2, 8, 0, 0),
-        }
-        cog, events = _build_cog(
-            channel=channel,
-            active_room=active_room,
-            persisted_room=persisted_room,
-        )
-        interaction = FakeInteraction(user)
+            cog.db.get_expired_rooms = AsyncMock(return_value=[candidate])
+            await cog.check_expired_rooms()
+            assert (await cog.db.get_active_room_by_user(user.id))["end_date"] == datetime(2026, 5, 25, 8)
+            channel.delete.assert_not_awaited()
 
-        result = await cog.process_advance_renewal(interaction, cost=520)
+    asyncio.run(scenario())
 
-        assert result is False
-        assert events == [
-            ("extend", channel.id, datetime(2026, 5, 24, 8, 0, 0)),
-        ]
-        assert cog.shop_db.transactions == []
-        assert interaction.followup.messages[-1]["content"] == "renewal failed"
-        assert channel.messages == []
-        assert user.dms == []
+
+@pytest.mark.parametrize("failure", ["invalid_term", "ledger", "insufficient_balance"])
+def test_failed_renewal_preserves_the_original_room_and_balance(tmp_path, monkeypatch, failure):
+    async def scenario():
+        balance = 500 if failure == "insufficient_balance" else 1000
+        async with room_store(tmp_path, monkeypatch, balance) as (cog, channel, interaction):
+            user = interaction.user
+            original = await cog.db.get_active_room_by_user(user.id)
+            if failure == "invalid_term":
+                await cog.shop_db._execute_write("""
+                    CREATE TRIGGER invalid_term AFTER UPDATE OF end_date ON privateroom_rooms
+                    BEGIN UPDATE privateroom_rooms SET end_date=OLD.end_date WHERE room_id=NEW.room_id; END
+                """)
+            elif failure == "ledger":
+                await cog.shop_db._execute_write("""
+                    CREATE TRIGGER fail_ledger BEFORE INSERT ON shop_transactions
+                    BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END
+                """)
+            assert not await cog.process_advance_renewal(interaction, cost=520)
+            assert await cog.db.get_active_room_by_user(user.id) == original
+            assert await cog.shop_db.get_user_balance(user.id) == balance
+            assert await cog.shop_db.get_transaction_count(user.id) == 0
+            expected = "insufficient balance" if failure == "insufficient_balance" else "renewal failed"
+            assert interaction.followup.messages[-1]["content"] == expected
+            assert channel.messages == user.dms == []
+
+    asyncio.run(scenario())
+
+
+def test_expiry_retries_a_failed_channel_deletion(tmp_path, monkeypatch):
+    async def scenario():
+        async with room_store(tmp_path, monkeypatch) as (cog, channel, interaction):
+            # A migrated user may have another active room with a later expiry.
+            await cog.db.create_room(111, interaction.user.id, datetime(2026, 4, 1), datetime(2026, 5, 1))
+            cog.bot.get_channel = lambda _: None
+            cog.bot.fetch_channel = AsyncMock(return_value=channel)
+            channel.delete.side_effect = [discord.HTTPException(SimpleNamespace(status=503, reason="busy"), "retry"), None]
+            await cog.check_expired_rooms()
+            assert await cog.db.get_active_rooms_count() == 2
+            await cog.check_expired_rooms()
+            assert await cog.db.get_active_rooms_count() == 1
+            assert (await cog.db.get_active_room_by_user(interaction.user.id))["room_id"] == 111
+            cog.send_expiration_notification.assert_awaited_once()
 
     asyncio.run(scenario())
 
@@ -305,9 +340,16 @@ def test_setup_shop_sends_components_v2_panel_without_embed(monkeypatch):
 
         assert interaction.response.deferred == [{"ephemeral": True}]
         assert channel.messages[0]["embed"] is None
-        view = channel.messages[0]["view"]
-        assert view.has_components_v2() is True
-        assert view.to_components()[0]["components"][1]["type"] == 14
+        (panel,) = channel.messages[0]["view"].to_components()
+        assert panel["type"] == 17
+        header, separator, footer, controls = panel["components"]
+        assert header["content"].startswith("### Room shop")
+        assert "available=33/40" in header["content"]
+        assert separator["type"] == 14 and separator["divider"]
+        assert footer["content"] == "-# Room footer"
+        assert [button["label"] for button in controls["components"]] == [
+            "Buy room", "Renew room", "Restore room",
+        ]
         assert cog.db.saved_shop_messages == [(777, 9001)]
         assert interaction.followup.messages[-1]["content"] == "setup in <#777>"
 

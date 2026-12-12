@@ -17,6 +17,15 @@ def project_path(*parts: str | Path) -> Path:
     return PROJECT_ROOT.joinpath(*parts)
 
 
+def image_path(*parts: str | Path) -> Path:
+    """Prefer a deployment override for this single image when present."""
+    relative = Path(*parts)
+    if relative.is_absolute() or '..' in relative.parts:
+        raise ValueError("An image must be relative to the images directory")
+    local = project_path('local', 'images', relative)
+    return local if local.is_file() else project_path('resources', 'images', relative)
+
+
 def resolve_project_path(path: str | Path) -> Path:
     """Resolve relative paths from the repository root.
 

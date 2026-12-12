@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
@@ -243,7 +244,6 @@ def _scrub_embedded_ids(text: str) -> str:
 
 
 def _build_embedded_patterns() -> None:
-    import re
     _EMBEDDED_PATTERNS.extend([
         # Invite links: https://discord.gg/<code> or discord.com/invite/<code>
         (re.compile(r'https?://(?:www\.)?discord\.gg/[A-Za-z0-9]+'),

@@ -1,12 +1,24 @@
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from types import SimpleNamespace
+
+import pytest
 
 from bot.cogs.shop import modals as shop_modals
 from bot.cogs.shop import views as shop_views
 from bot.cogs.shop.modals import CheckinMakeupModal
 from bot.cogs.shop.views import CheckinEmbedView
+from bot.utils.shop_db import ShopDatabaseManager
 
+
+SHOP_CONFIG = {
+    "checkin_daily_reward": 20,
+    "makeup_checkin_limit_per_month": 2,
+    "makeup_checkin_cost": 50,
+    "checkin_embed_color": "FFD700",
+}
 
 SHOP_TEXT = {
     "shop.checkin_button_daily_text": "Daily",
@@ -36,6 +48,8 @@ SHOP_TEXT = {
     "shop.makeup_modal_confirm_placeholder": "type yes",
     "shop.makeup_modal_invalid_confirm": "invalid confirm",
     "shop.makeup_modal_success_private": "makeup {date} cost {cost}",
+    "shop.makeup_already_checked_in": "already checked {date}",
+    "shop.checkin_save_failed": "retry",
 }
 
 
@@ -44,7 +58,6 @@ class FakeResponse:
         self.events = events
         self.messages = []
         self.modals = []
-        self.deferred = []
 
     async def send_message(self, content=None, *, embed=None, ephemeral=False, **kwargs):
         self.events.append(("response", content))
@@ -61,7 +74,6 @@ class FakeResponse:
 
     async def defer(self, *, ephemeral=False, **kwargs):
         self.events.append(("defer", ephemeral))
-        self.deferred.append({"ephemeral": ephemeral, **kwargs})
 
 
 class FakeFollowup:
@@ -95,62 +107,22 @@ class FakeUser:
     voice: object | None = field(default_factory=lambda: SimpleNamespace(channel=SimpleNamespace(id=77)))
 
 
-class FakeShopDB:
-    def __init__(
-            self,
-            events,
-            *,
-            checkin_result=None,
-            balance=100,
-            remaining_count=1,
-            missed_date="2026-04-22",
-            makeup_success=True,
-    ):
-        self.events = events
-        self.checkin_result = checkin_result or {
-            "already_checked_in": False,
-            "streak": 3,
-            "max_streak": 5,
-        }
-        self.balance = balance
-        self.remaining_count = remaining_count
-        self.missed_date = missed_date
-        self.makeup_success = makeup_success
-        self.transactions = []
+@asynccontextmanager
+async def _shop(tmp_path, user):
+    db = ShopDatabaseManager(str(tmp_path / "shop.db"), SHOP_CONFIG)
+    try:
+        await db.initialize_database()
+        await db.update_user_balance(user.id, 100)
+        yield db
+    finally:
+        await db.close()
 
-    async def record_checkin(self, user_id):
-        self.events.append(("record_checkin", user_id))
-        return self.checkin_result
 
-    async def update_user_balance_with_record(self, user_id, amount, operation_type, operator_id, note):
-        self.events.append(("charge", user_id, amount, operation_type, note))
-        self.transactions.append((user_id, amount, operation_type, operator_id, note))
-        self.balance += amount
-        return self.balance
-
-    async def get_user_balance(self, user_id):
-        self.events.append(("balance", user_id))
-        return self.balance
-
-    async def get_checkin_status(self, user_id):
-        self.events.append(("status", user_id))
-        return {
-            "streak": self.checkin_result.get("streak", 0),
-            "max_streak": self.checkin_result.get("max_streak", 0),
-            "last_checkin": "2026-04-23",
-        }
-
-    async def get_remaining_makeup_count(self, user_id):
-        self.events.append(("remaining_makeup", user_id))
-        return self.remaining_count
-
-    async def find_latest_missed_checkin(self, user_id):
-        self.events.append(("missed_date", user_id))
-        return self.missed_date
-
-    async def add_makeup_record(self, user_id, missed_date):
-        self.events.append(("add_makeup", user_id, missed_date))
-        return self.makeup_success
+async def _reject_payments(db):
+    await db._execute_write("""
+        CREATE TEMP TRIGGER fail_ledger BEFORE INSERT ON shop_transactions
+        BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END
+    """)
 
 
 class FakeShopCog:
@@ -171,12 +143,7 @@ def _build_checkin_view(events, db):
         cog=FakeShopCog(events),
         bot=SimpleNamespace(user=SimpleNamespace(avatar=None)),
         db=db,
-        conf={
-            "checkin_daily_reward": 20,
-            "makeup_checkin_limit_per_month": 2,
-            "makeup_checkin_cost": 50,
-            "checkin_embed_color": "FFD700",
-        },
+        conf=SHOP_CONFIG,
     )
 
 
@@ -192,8 +159,7 @@ def test_daily_checkin_requires_voice_channel(monkeypatch):
     async def scenario():
         _install_translations(monkeypatch)
         events = []
-        db = FakeShopDB(events)
-        view = _build_checkin_view(events, db)
+        view = _build_checkin_view(events, object())
         interaction = FakeInteraction(FakeUser(voice=None), events)
 
         await _click(view, "checkin_daily", interaction)
@@ -202,120 +168,122 @@ def test_daily_checkin_requires_voice_channel(monkeypatch):
             {"content": "not in voice", "embed": None, "ephemeral": True},
         ]
         assert events == [("response", "not in voice")]
-        assert db.transactions == []
 
     asyncio.run(scenario())
 
 
-def test_daily_checkin_responds_before_refreshing_panel(monkeypatch):
+def test_daily_checkin_rewards_once_and_responds_before_refreshing_panel(tmp_path, monkeypatch):
     async def scenario():
         _install_translations(monkeypatch)
+        user = FakeUser()
         events = []
-        db = FakeShopDB(events, balance=100)
-        view = _build_checkin_view(events, db)
-        interaction = FakeInteraction(FakeUser(), events)
+        async with _shop(tmp_path, user) as db:
+            view = _build_checkin_view(events, db)
+            await _reject_payments(db)
+            failed = FakeInteraction(user, events)
+            await _click(view, "checkin_daily", failed)
+            assert events == [("response", "retry")]
+            assert await db.get_checkin_history_by_month(user.id) == []
+            assert (await db.get_checkin_status(user.id))["last_checkin"] is None
+            assert await db.get_user_balance(user.id) == 100
 
-        await _click(view, "checkin_daily", interaction)
-
-        assert events == [
-            ("record_checkin", 123),
-            ("charge", 123, 20, "checkin", "Daily check-in (streak: 3)"),
-            ("response", "daily reward 20"),
-            ("refresh_embeds", 123),
-        ]
-        assert db.transactions[0][1] == 20
-        assert interaction.response.messages[0]["ephemeral"] is True
-        embed = interaction.response.messages[0]["embed"]
-        assert embed.title == "Checkin Zoyo"
-        assert [field.value for field in embed.fields] == [
-            "balance=120",
-            "streak=3",
-            "max=5",
-        ]
+            await db._execute_write("DROP TRIGGER fail_ledger")
+            events.clear()
+            interaction = FakeInteraction(user, events)
+            await _click(view, "checkin_daily", interaction)
+            await _click(view, "checkin_daily", FakeInteraction(user, events))
+            assert events == [
+                ("response", "daily reward 20"),
+                ("refresh_embeds", user.id),
+                ("response", "already checked"),
+            ]
+            response = interaction.response.messages[0]
+            assert response["ephemeral"] is True
+            assert response["embed"].title == "Checkin Zoyo"
+            assert [field.value for field in response["embed"].fields] == ["balance=120", "streak=1", "max=1"]
+            assert await db.get_user_balance(user.id) == 120
+            (entry,) = await db.get_transaction_history(user.id)
+            assert entry[2:6] == ("checkin", 20, 120, user.id)
 
     asyncio.run(scenario())
 
 
-def test_makeup_button_opens_modal_without_charging(monkeypatch):
+async def _open_makeup(view, user):
+    interaction = FakeInteraction(user, [])
+    await _click(view, "checkin_makeup", interaction)
+    (modal,) = interaction.response.modals
+    assert isinstance(modal, CheckinMakeupModal)
+    return modal
+
+
+async def _submit_makeup(modal, user):
+    modal.confirm_field._value = "yes"
+    interaction = FakeInteraction(user, [])
+    await modal.on_submit(interaction)
+    (reply,) = interaction.followup.messages
+    assert reply["ephemeral"] is True
+    return reply["content"]
+
+
+async def _makeup_view(db, user):
+    earlier = (date.today() - timedelta(days=4)).isoformat()
+    await db._execute_write(
+        "INSERT INTO shop_checkin_records(user_id, checkin_date, checkin_timestamp) VALUES(?,?,?)",
+        (user.id, earlier, earlier),
+    )
+    return _build_checkin_view([], db)
+
+
+def test_makeup_can_retry_after_ledger_failure_and_replay_only_charges_once(tmp_path, monkeypatch):
     async def scenario():
         _install_translations(monkeypatch)
-        events = []
-        db = FakeShopDB(events, balance=80, remaining_count=1, missed_date="2026-04-22")
-        view = _build_checkin_view(events, db)
-        interaction = FakeInteraction(FakeUser(), events)
+        user = FakeUser()
+        async with _shop(tmp_path, user) as db:
+            view = await _makeup_view(db, user)
+            missed = (date.today() - timedelta(days=1)).isoformat()
+            await _reject_payments(db)
+            assert await _submit_makeup(await _open_makeup(view, user), user) == "retry"
+            assert await db.find_latest_missed_checkin(user.id) == missed
+            assert (await db.get_checkin_status(user.id))["last_checkin"] is None
+            await db._execute_write("DROP TRIGGER fail_ledger")
 
-        await _click(view, "checkin_makeup", interaction)
-
-        assert events == [
-            ("remaining_makeup", 123),
-            ("missed_date", 123),
-            ("balance", 123),
-            ("modal", "CheckinMakeupModal"),
-        ]
-        assert isinstance(interaction.response.modals[0], CheckinMakeupModal)
-        assert db.transactions == []
+            first, second = await _open_makeup(view, user), await _open_makeup(view, user)
+            assert first.missed_date == second.missed_date == missed
+            assert await db.get_user_balance(user.id) == 100
+            assert await db.get_makeup_count_this_month(user.id) == 0
+            assert await _submit_makeup(first, user) == f"makeup {missed} cost 50"
+            assert await _submit_makeup(second, user) == f"already checked {missed}"
+            assert await db.get_user_balance(user.id) == 50
+            assert await db.get_makeup_count_this_month(user.id) == 1
+            assert await db.get_today_checkin_count(missed) == 1
+            assert (await db.get_checkin_status(user.id))["streak"] == 1
+            (entry,) = await db.get_transaction_history(user.id)
+            assert entry[2:6] == ("makeup_checkin", -50, 50, user.id)
 
     asyncio.run(scenario())
 
 
-def test_makeup_modal_charges_after_recording_makeup(monkeypatch):
+@pytest.mark.parametrize(("spent", "reply"), [(80, "need 50, balance 20"), (0, "no quota 2")])
+def test_makeup_rechecks_balance_and_quota_after_form_open(tmp_path, monkeypatch, spent, reply):
     async def scenario():
         _install_translations(monkeypatch)
-        events = []
-        db = FakeShopDB(events, balance=80, makeup_success=True)
-        modal = CheckinMakeupModal(
-            db=db,
-            user_id=123,
-            conf={"makeup_checkin_limit_per_month": 2},
-            remaining_count=1,
-            balance=80,
-            cost=50,
-            missed_date="2026-04-22",
-        )
-        modal.confirm_field._value = "yes"
-        interaction = FakeInteraction(FakeUser(), events)
-
-        await modal.on_submit(interaction)
-
-        assert events == [
-            ("defer", True),
-            ("balance", 123),
-            ("add_makeup", 123, "2026-04-22"),
-            ("charge", 123, -50, "makeup_checkin", "Makeup check-in for 2026-04-22"),
-            ("followup", "makeup 2026-04-22 cost 50"),
-        ]
-        assert db.transactions[0][1] == -50
-        assert interaction.followup.messages[0]["ephemeral"] is True
-
-    asyncio.run(scenario())
-
-
-def test_makeup_modal_does_not_charge_when_makeup_record_fails(monkeypatch):
-    async def scenario():
-        _install_translations(monkeypatch)
-        events = []
-        db = FakeShopDB(events, balance=80, makeup_success=False)
-        modal = CheckinMakeupModal(
-            db=db,
-            user_id=123,
-            conf={"makeup_checkin_limit_per_month": 2},
-            remaining_count=1,
-            balance=80,
-            cost=50,
-            missed_date="2026-04-22",
-        )
-        modal.confirm_field._value = "yes"
-        interaction = FakeInteraction(FakeUser(), events)
-
-        await modal.on_submit(interaction)
-
-        assert events == [
-            ("defer", True),
-            ("balance", 123),
-            ("add_makeup", 123, "2026-04-22"),
-            ("followup", "no quota 2"),
-        ]
-        assert db.transactions == []
-        assert interaction.followup.messages[0]["ephemeral"] is True
+        user = FakeUser()
+        async with _shop(tmp_path, user) as db:
+            view = await _makeup_view(db, user)
+            modal = await _open_makeup(view, user)
+            if spent:
+                await db.update_user_balance(user.id, -spent)
+            else:
+                for days in (3, 2):
+                    day = (date.today() - timedelta(days=days)).isoformat()
+                    assert await db.add_makeup_record(user.id, day)
+            used = await db.get_makeup_count_this_month(user.id)
+            status = await db.get_checkin_status(user.id)
+            assert await _submit_makeup(modal, user) == reply
+            assert await db.get_user_balance(user.id) == 100 - spent
+            assert await db.get_makeup_count_this_month(user.id) == used
+            assert await db.get_checkin_status(user.id) == status
+            assert await db.find_latest_missed_checkin(user.id) == modal.missed_date
+            assert await db.get_transaction_count(user.id) == 0
 
     asyncio.run(scenario())

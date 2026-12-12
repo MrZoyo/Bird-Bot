@@ -1,7 +1,7 @@
 # 测试服真实 Discord 验证 Checklist
 
 > 目标：自动化先排除本地可验证的业务逻辑、DB、locale、handler 顺序和失败分支；手工测试只保留真实 Discord 环境才能验证的路径。
-> 当前清单按 2026-06-27 状态重写；NotebookCog、RatingCog 和旧 channel-based TicketsCog 已移除，不再作为现役功能测试项。
+> 2026-12-12 的 [2.2.0 测试服验收](./RELIABILITY_PLAN.md#220-测试服验收)复核了工单恢复、命令同步、私人房续费与清理、手动与定时备份。其他勾选项保留各自的历史验收结果。
 
 标记规则：
 - `[ ]` 未测
@@ -32,15 +32,14 @@
 - 后台 loop 未登录离线 guard。
 
 最后一次通过基线：
-- [x] `./.venv/Scripts/python.exe -m pytest -q`
-  - 当前：`159 passed, 1 warning`（2026-08-16）
-- [x] `./.venv/Scripts/python.exe -m ruff check bot tests tools`
-- [x] `./.venv/Scripts/python.exe -m compileall bot tests tools`
-- [x] `./.venv/Scripts/python.exe -X utf8 tools/check_locales.py`
-- [x] `./.venv/Scripts/python.exe -m pip check`
+- [x] `uv run --no-sync python -m pytest -q`
+  - 2.2.0 `322 passed, 1 warning`（2026-12-12），[第三阶段复审范围](./RELIABILITY_PLAN.md#第三阶段--业务分层与交叉复审)
+- [x] `uv run --no-sync python -m ruff check bot tests tools`
+- [x] `uv run --no-sync python -m compileall -q bot tests tools`
+- [x] `uv run --no-sync python -X utf8 tools/check_locales.py`
+- [x] `uv pip check --python .venv`
 - [x] `uv lock --check`
 - [x] `uv sync --frozen --dry-run --extra test --extra lint --python 3.12.3`
-  - 注意：WSL 下会提示替换 Windows `.venv`，当前只 dry-run，不实际同步。
 - [x] `git diff --check`
 
 手工测试不再重复验证：

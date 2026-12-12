@@ -1,12 +1,11 @@
 # bot/utils/teamup_display_manager.py
-import aiosqlite
 import logging
 from typing import Optional, List, Dict, Tuple
 
 from .db_connect import connect_database
 from .db_lifecycle import BaseDatabaseManager
 from .invitation_db import InvitationDatabaseManager, initialize_invitation_schema
-from .log_helpers import fmt_channel, fmt_user
+from .log_helpers import fmt_user
 
 
 class TeamupDisplayManager(BaseDatabaseManager):

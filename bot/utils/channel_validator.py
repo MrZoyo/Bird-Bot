@@ -21,12 +21,12 @@ async def check_channel_validity(ctx_or_interaction, allowed_channel_id=None, *,
 
     # If no specific channel ID is provided, use the default from config
     if allowed_channel_id is None:
-        allowed_channel_id = config.get_config()['admin_channel_id']
+        allowed_channel_id = config.get_config().get('admin_channel_id')
     else:
         allowed_channel_id = int(allowed_channel_id)
 
     # Check if channel is valid
-    if channel_id != allowed_channel_id:
+    if not allowed_channel_id or channel_id != allowed_channel_id:
         message = "This command can only be used in specific channels."
         if isinstance(ctx_or_interaction, discord.ext.commands.Context):
             await ctx_or_interaction.send(message)

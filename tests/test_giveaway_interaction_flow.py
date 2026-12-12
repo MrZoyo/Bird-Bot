@@ -321,35 +321,6 @@ def test_giveaway_panel_uses_embed_image_and_disabled_button(monkeypatch):
     assert button["disabled"] is True
 
 
-def test_giveaway_panel_uses_legacy_empty_participant_text(monkeypatch):
-    _install_view_config(monkeypatch)
-    bot = FakeBot()
-    record = {
-        "giveaway_id": "ga-1",
-        "starttime": "2026-06-29T12:00:00",
-        "duration": 60,
-        "winner_number": 1,
-        "prizes": "Prize",
-        "description": "",
-        "reaction_req": 0,
-        "message_req": 0,
-        "timespent_req": 0,
-        "provider": "Provider",
-    }
-
-    view = GiveawayPanelView(
-        bot,
-        "ga-1",
-        10,
-        record=record,
-        participant_count=0,
-    )
-    embed = view.format_embed()
-
-    assert embed.fields[3].name == "Participants"
-    assert embed.fields[3].value == "in progress"
-
-
 def test_giveaway_panel_keeps_image_for_ended_state_from_attachment_filename(monkeypatch):
     _install_view_config(monkeypatch)
     bot = FakeBot()
@@ -443,7 +414,9 @@ def test_giveaway_draft_publish_sends_v2_panel_and_persists(monkeypatch):
         await view.publish(interaction)
 
         assert events[0] == ("defer", False, {})
-        assert channel.send_kwargs["embed"].title == "Giveaway: Prize"
+        embed = channel.send_kwargs["embed"]
+        assert embed.title == "Giveaway: Prize"
+        assert (embed.fields[3].name, embed.fields[3].value) == ("Participants", "in progress")
         assert channel.send_kwargs["view"].to_components()[0]["type"] == 1
         assert db.insert_args[0] == cog.saved[0][0]
         assert db.insert_args[4] == 1

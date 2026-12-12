@@ -13,7 +13,7 @@ from bot.utils.components_v2 import clear_legacy_message_payload
 from bot.utils.channel_validator import check_channel_validity
 from bot.utils.i18n import t
 from bot.utils.mentions import strip_discord_mentions
-from bot.utils.task_helpers import wait_until_ready_or_stop
+from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 from bot.utils.teamup_display_manager import TeamupDisplayManager
 from .rendering import Entry, build_pages
 
@@ -42,9 +42,8 @@ class TeamupDisplayCog(commands.Cog):
         self._refresh_lock = asyncio.Lock()
         self.refresh_displays.start()
     
-    def cog_unload(self):
-        """Stop scheduled tasks when unloading"""
-        self.refresh_displays.cancel()
+    async def cog_unload(self):
+        await cancel_and_wait(self.refresh_displays)
     
     @tasks.loop(minutes=2)
     async def refresh_displays(self):
@@ -324,11 +323,8 @@ class TeamupDisplayCog(commands.Cog):
                     await interaction.followup.send(t('teamup_display.messages.invalid_channel'), ephemeral=True)
                     return
                 
-                # Get channel object for display (might be None if channel was deleted)
-                target_channel = self.bot.get_channel(target_channel_id)
             else:
                 target_channel_id = channel.id
-                target_channel = channel
             
             success = await self.db_manager.remove_game_type(target_channel_id)
             

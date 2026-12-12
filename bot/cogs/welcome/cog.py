@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from bot.utils import check_channel_validity, config, fmt_user
 from bot.utils.i18n import t
-from bot.utils.paths import project_path
+from bot.utils.paths import image_path, project_path
 
 from .views import WelcomeDMView
 
@@ -20,7 +20,7 @@ from .views import WelcomeDMView
 class WelcomeCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.session = aiohttp.ClientSession()
+        self.session = None
 
         # Get the config from the ConfigCog
         self.main_config = config.get_config('main')
@@ -41,17 +41,18 @@ class WelcomeCog(commands.Cog):
         self.welcome_text = conf.get('welcome_text') or t('welcome.welcome_text_fallback')
 
         self.font_path = str(project_path("resources", "fonts", Path(conf['font_path']).name))
-        self.background_image = str(project_path("resources", "images", Path(conf['background_image']).name))
+        self.background_image = str(image_path(Path(conf['background_image']).name))
 
         # DM runtime data stays in YAML; visible copy lives under
         # bot/locales/<lang>/welcome.yaml.
         self.dm_config = conf.get('dm', {})
         self.welcome_dm_image = str(
-            project_path("resources", "images", Path(self.dm_config.get('dm_image', "welcome_dm.png")).name)
+            image_path(Path(self.dm_config.get('dm_image', "welcome_dm.png")).name)
         )
 
-        # Verify resources exist
+    async def cog_load(self):
         self._verify_resources()
+        self.session = aiohttp.ClientSession()
 
     def _verify_resources(self):
         """Verify that required resource files exist"""
@@ -62,7 +63,9 @@ class WelcomeCog(commands.Cog):
         logging.info(f"Resources verified - Font: {self.font_path}, Background: {self.background_image}")
 
     async def cog_unload(self):
-        await self.session.close()
+        if self.session is not None:
+            await self.session.close()
+            self.session = None
 
     async def download_avatar(self, url):
         async with self.session.get(url) as response:

@@ -1,14 +1,42 @@
 # bot/utils/config.py
 import asyncio
 import copy
+import logging
 import os
 import tempfile
 from pathlib import Path
+from string import Formatter
 from typing import Any, Dict, Optional, Tuple
 
 from ruamel.yaml import YAML
 
-from .paths import resolve_project_path_string
+from .paths import project_path, resolve_project_path_string
+
+
+def _format_fields(text: str):
+    return {(field, spec, conversion) for _, field, spec, conversion in Formatter().parse(text) if field is not None}
+
+
+def _merge_locale(base: dict, overrides: dict, fallback: dict, prefix: str) -> dict:
+    """Apply compatible leaves without modifying the cached fallback or the files."""
+    result = dict(base)
+    for key, value in overrides.items():
+        original = base.get(key, fallback.get(key))
+        if isinstance(value, dict) and isinstance(original, dict):
+            defaults = fallback.get(key)
+            result[key] = _merge_locale(
+                base.get(key, {}), value, defaults if isinstance(defaults, dict) else {}, f"{prefix}.{key}",
+            )
+            continue
+        if isinstance(value, str) and isinstance(original, str):
+            try:
+                if _format_fields(value) == _format_fields(original):
+                    result[key] = value
+                    continue
+            except ValueError:
+                pass  # An unmatched brace invalidates only this key.
+        logging.warning("Ignoring unknown or incompatible locale override %s.%s", prefix, key)
+    return result
 
 
 def _new_yaml() -> YAML:
@@ -172,16 +200,27 @@ class Config:
             self._locales[key] = self._load_locale(lang, name)
         return self._locales[key]
 
-    def _load_locale(self, lang: str, name: str) -> Dict[str, Any]:
-        path = self._locales_dir() / lang / f'{name}.yaml'
-        if not path.exists():
+    @staticmethod
+    def _read_locale(path: Path) -> dict:
+        if not path.is_file():
             return {}
         try:
             with open(path, 'r', encoding='utf-8') as f:
-                return _new_yaml().load(f) or {}
-        except Exception as e:
-            print(f"Could not parse locale file {path}: {e}")
+                tree = _new_yaml().load(f)
+            if not isinstance(tree, dict):
+                raise ValueError("Expected a mapping")
+            return tree
+        except Exception as exc:
+            logging.warning("Cannot load locale %s (%s)", path, type(exc).__name__)
             return {}
+
+    def _load_locale(self, lang: str, name: str) -> Dict[str, Any]:
+        base = self._read_locale(self._locales_dir() / lang / f'{name}.yaml')
+        overrides = self._read_locale(project_path('local', 'locales', lang, f'{name}.yaml'))
+        if not overrides:
+            return base
+        fallback = self.get_locale(name, 'zh_CN') if lang != 'zh_CN' else {}
+        return _merge_locale(base, overrides, fallback, f'{lang}/{name}')
 
     def reload_locale(
         self,

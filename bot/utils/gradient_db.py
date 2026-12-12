@@ -2,9 +2,8 @@
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
 
-from .shop_db import ShopDatabaseManager
+from .shop_db import InsufficientBalance, ShopDatabaseManager
 
 
 @dataclass(frozen=True)
@@ -66,37 +65,16 @@ class GradientDatabase:
         if price <= 0 or new_end <= previous_end:
             raise ValueError("Invalid gradient pass terms")
 
-        async with self.shop._get_persistent_connection_lock():
-            db = await self.shop._get_persistent_connection()
-            try:
-                await db.execute("BEGIN IMMEDIATE")
+        try:
+            async with self.shop.write_transaction() as db:
                 async with db.execute(
                     "UPDATE shop_gradient_passes SET expires_at=? WHERE guild_id=? AND user_id=? AND expires_at=?",
                     (new_end, self.guild_id, user_id, previous_end),
                 ) as cursor:
                     if cursor.rowcount != 1:
-                        await db.rollback()
                         return None
-                async with db.execute(
-                    "UPDATE shop_user_balance SET balance=balance-? WHERE user_id=? AND balance>=?",
-                    (price, user_id, price),
-                ) as cursor:
-                    if cursor.rowcount != 1:
-                        await db.rollback()
-                        return None
-                row = await self.shop._fetchone_on_connection(
-                    db, "SELECT balance FROM shop_user_balance WHERE user_id=?", (user_id,),
+                return await self.shop.apply_balance_change(
+                    db, user_id, -price, 'shop', user_id, note, idempotency_key=f"gradient:{interaction_id}",
                 )
-                balance = row[0]
-                await self.shop._execute_on_connection(
-                    db,
-                    """INSERT INTO shop_transactions
-                       (user_id, timestamp, operation_type, amount, new_balance, operator_id, note, idempotency_key)
-                       VALUES (?, ?, 'shop', ?, ?, ?, ?, ?)""",
-                    (user_id, datetime.now().isoformat(), -price, balance, user_id, note, f"gradient:{interaction_id}"),
-                )
-                await db.commit()
-                return balance
-            except BaseException:
-                await db.rollback()
-                raise
+        except InsufficientBalance:
+            return None

@@ -26,6 +26,8 @@ makeup_checkin_insufficient_balance_description: 补签需要 {cost} 积分，�
   积分
 makeup_checkin_no_quota_description: 本月补签次数已用完（{limit}次/月），请等待下月重置
 makeup_checkin_no_missed_days_description: 您最近没有漏签的日期需要补签
+makeup_already_checked_in: '{date} 已有签到记录，本次未扣除积分。'
+checkin_save_failed: 暂时无法保存签到记录，请稍后重试。
 checkin_embed_title: 📅 每日签到 - {date}
 checkin_embed_description: ''
 checkin_embed_count_field: 👥 今日签到人数

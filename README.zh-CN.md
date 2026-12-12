@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/zh-CN/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.1.1-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="当前版本：Bird Bot v2.1.1">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.0-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.0">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -138,7 +138,7 @@ cp bot/config/voicechannel.yaml.example bot/config/voicechannel.yaml
 uv run python run.py
 ```
 
-Bird Bot 启动时会加载已启用的 cog，恢复支持的持久化视图和后台任务，然后同步全局 slash 命令。控制台会列出已加载和已跳过的 cog。
+Bird Bot 启动时会加载已启用的 cog，恢复持久化视图和后台任务。只有全部启用项都加载成功时才同步命令。缺配置或加载失败时，请检查日志，修复后重启。管理员频道内的 `!synccommands` 也执行相同的完整性检查。
 
 ## 配置
 
@@ -214,7 +214,11 @@ Bird Bot 只保存已启用功能所需的状态，包括 Discord ID、面板位
 
 ## 升级部署
 
-生产服务器可能会定制 `bot/locales/` 下的已追踪文案和 `resources/images/` 下的图片。升级时保留这些修改：
+升级前备份 `main.db_path` 指向的数据库。如果启用了加密，请一并备份对应的 SQLCipher 密钥文件。Bot 运行期间请使用在线备份，确保包含预写日志中已提交的数据。
+
+本服定制可放进 Git 忽略的 `local/locales/<lang>/` 和 `local/images/`。文案只需填写要覆盖的键，图片按相对路径逐个覆盖。升级前备份这两个目录。[定制示例和兼容规则](docs/zh-CN/ARCHITECTURE.md#生产环境定制)
+
+如果生产服务器仍在 `bot/locales/` 或 `resources/images/` 中直接修改已跟踪的文件，升级时保留这些修改。
 
 ```bash
 git stash push -m "production overrides"
@@ -223,14 +227,14 @@ git stash pop
 uv sync --frozen --python 3.12.3
 ```
 
-升级前：
-
-1. 备份 `data/bot.db`。
-2. 如果启用了加密，备份对应的 SQLCipher 密钥文件。
-3. 检查上游配置模板变化，并把相关新键应用到本地 YAML。
-4. 重启 Bot，检查启动日志中是否有跳过的 cog 或迁移错误。
+检查上游配置模板变化，并把相关新键应用到本地 YAML。重启 Bot，检查启动日志中是否有跳过的 cog 或迁移错误。
 
 需要时，数据库 schema 迁移会在启动阶段执行。生产 checkout 包含服务器专用 locale 或图片修改时，切勿使用 `git reset --hard` 或其他强制覆盖式更新。
+
+### 从 2.1.1 升级到 2.2.0
+
+- 在备份副本上演练[升级与回退](docs/DEPLOYMENT.md)。InviteGuard v4 新增 `invite_pending_rewards` 表，保存新归因的待发奖励。历史计数保持不变，不触发补发。回退时保留新表，以便再次升级后重试待发奖励。
+- 合并 `bot/locales/zh_CN/` 下 `main.yaml`、`backup.yaml`、`shop.yaml`、`privateroom.yaml`、`tickets.yaml` 和 `ban.yaml` 的新增文案，核对 `commands.yaml` 的私人房撤销说明。重启后检查命令同步和未结工单按钮。Bot 离线期间删除的讨论串可能仍有对应的未结工单，请单独核对。
 
 ### 从 2.1.0 升级到 2.1.1
 

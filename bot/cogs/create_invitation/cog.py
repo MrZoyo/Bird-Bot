@@ -17,7 +17,7 @@ from bot.utils.i18n import t
 
 from .full_message import update_invitation_message_to_full
 from bot.utils.invitation_db import InvitationDatabaseManager
-from bot.utils.task_helpers import wait_until_ready_or_stop
+from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 
 from .lifecycle import InvitationLifecycle
 from .views import DefaultRoomView, InvitationFullButton, LegacyInvitationFullButton
@@ -95,8 +95,8 @@ class CreateInvitationCog(commands.Cog):
         self.bot.add_dynamic_items(InvitationFullButton, LegacyInvitationFullButton)
         self.reconcile_invitations.start()
 
-    def cog_unload(self):
-        self.reconcile_invitations.cancel()
+    async def cog_unload(self):
+        await cancel_and_wait(self.reconcile_invitations)
         self.bot.remove_dynamic_items(InvitationFullButton, LegacyInvitationFullButton)
 
     @tasks.loop(minutes=1)

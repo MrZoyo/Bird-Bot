@@ -4,7 +4,7 @@ import discord
 from discord.ui import Button
 
 from bot.cogs.create_invitation.full_message import update_invitation_message_to_full
-from bot.utils import config, fmt_channel
+from bot.utils import config
 from bot.utils.i18n import t
 
 

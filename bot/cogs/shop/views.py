@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 import discord
 from bot.utils.i18n import t
+from bot.utils.log_helpers import fmt_user
 
 from .modals import CheckinMakeupModal
 
@@ -102,61 +103,31 @@ class CheckinEmbedView(discord.ui.LayoutView):
             return
         
         user_id = interaction.user.id
-        checkin_result = await self.db.record_checkin(user_id)
-        
-        if not checkin_result["already_checked_in"]:
-            # Successful checkin
+        try:
             reward = self.conf['checkin_daily_reward']
-            new_balance = await self.db.update_user_balance_with_record(
-                user_id,
-                reward,
-                "checkin",
-                user_id,
-                f"Daily check-in (streak: {checkin_result['streak']})"
-            )
-            
-            # Create private embed response
-            embed = self.create_private_checkin_embed(
-                interaction.user,
-                new_balance,
-                checkin_result["streak"],
-                checkin_result["max_streak"],
-                False
-            )
-            
-            # IMPORTANT: Respond to interaction first to avoid timeout
-            await interaction.response.send_message(
-                t('shop.checkin_daily_success_private').format(reward=reward),
-                embed=embed,
-                ephemeral=True
-            )
-            
-            # Update embed statistics and refresh all embed panels (async, non-blocking)
+            if not isinstance(reward, int):
+                raise ValueError("Missing or invalid checkin_daily_reward")
+            result = await self.db.record_checkin(user_id, reward=reward)
+        except Exception:
+            logging.exception("Failed to save daily check-in for %s", fmt_user(interaction.user))
+            await interaction.response.send_message(t('shop.checkin_save_failed'), ephemeral=True)
+            return
+
+        already = result["already_checked_in"]
+        embed = self.create_private_checkin_embed(
+            interaction.user, result["balance"], result["streak"], result["max_streak"],
+            already_checked_in=already, last_checkin=result["last_checkin"],
+        )
+        message = (t('shop.checkin_daily_already_private') if already
+                   else t('shop.checkin_daily_success_private').format(reward=reward))
+        await interaction.response.send_message(message, embed=embed, ephemeral=True)
+
+        if not already:
             try:
                 await self.cog.update_checkin_embeds_after_checkin(user_id)
-            except Exception as e:
-                logging.error(f"Error updating embeds after checkin: {e}")
-        else:
-            # Already checked in
-            balance = await self.db.get_user_balance(user_id)
-            checkin_status = await self.db.get_checkin_status(user_id)
-            
-            # Create private embed with last checkin date
-            embed = self.create_private_checkin_embed(
-                interaction.user,
-                balance,
-                checkin_status["streak"],
-                checkin_status["max_streak"],
-                True,
-                checkin_status["last_checkin"]
-            )
-            
-            await interaction.response.send_message(
-                t('shop.checkin_daily_already_private'),
-                embed=embed,
-                ephemeral=True
-            )
-    
+            except Exception:
+                logging.exception("Error refreshing check-in panels for %s", fmt_user(interaction.user))
+
     async def makeup_checkin_button(self, interaction: discord.Interaction):
         
         user_id = interaction.user.id

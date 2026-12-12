@@ -1,258 +1,239 @@
+"""Shared policy and Discord actions for manual and automatic moderation."""
+
+import logging
 import re
 from datetime import datetime, timedelta
-from typing import Optional
 
 import discord
 
+from bot.utils import fmt_channel, fmt_guild, fmt_user
 from bot.utils.i18n import t
 
-
-DISCORD_INVITE_PREFIXES = (
-    'https://discord.gg/',
-    'https://discord.com/invite/',
+from .scheduler import UnbanScheduler
+from .views import (
+    RejoinServerView,
+    build_ban_notification_embed,
+    build_mute_dm_embed,
+    build_mute_notification_embed,
+    build_tempban_dm_embed,
 )
 
 
-def parse_duration(duration_str: str) -> Optional[timedelta]:
-    """Parse a compact duration string like ``1d`` or ``30m``."""
+DISCORD_INVITE_PREFIXES = ('https://discord.gg/', 'https://discord.com/invite/')
+
+
+def parse_duration(duration_str: str) -> timedelta | None:
+    """Parse compact durations supported by slash commands and spam defense."""
     match = re.fullmatch(r'(\d+)([mhdw])', duration_str.strip().lower())
     if not match:
         return None
-
     amount, unit = match.groups()
-    amount = int(amount)
-    if amount == 0:
+    minutes = {'m': 1, 'h': 60, 'd': 1440, 'w': 10080}
+    try:
+        duration = timedelta(minutes=int(amount) * minutes[unit])
+        # Every consumer needs an actual UTC deadline.
+        discord.utils.utcnow() + duration
+    except (ValueError, OverflowError):
         return None
-
-    if unit == 'm':
-        return timedelta(minutes=amount)
-    if unit == 'h':
-        return timedelta(hours=amount)
-    if unit == 'd':
-        return timedelta(days=amount)
-    if unit == 'w':
-        return timedelta(weeks=amount)
-
-    return None
+    return duration or None
 
 
 def member_has_ban_permission(member: discord.Member, ban_config: dict) -> bool:
-    if member.guild_permissions.administrator:
-        return True
-
-    admin_roles = ban_config.get('admin_roles', [])
-    if any(role.id in admin_roles for role in member.roles):
-        return True
-
-    admin_users = ban_config.get('admin_users', [])
-    return member.id in admin_users
-
-
-def member_is_spam_defense_admin(
-    member: discord.Member,
-    guild_owner_id: int,
-    admin_channel: discord.abc.GuildChannel | None,
-    ban_config: dict,
-) -> bool:
-    """Return whether a member is exempt from automatic spam bans."""
-    if member.id == guild_owner_id:
-        return True
-
-    if member_has_ban_permission(member, ban_config):
-        return True
-
-    if admin_channel is None:
-        return False
-
-    return admin_channel.permissions_for(member).send_messages
-
-
-def is_admin_channel(channel_id: int | None, admin_channel_id: int | None) -> bool:
-    return bool(admin_channel_id) and channel_id == admin_channel_id
-
-
-def is_valid_discord_invite_link(invite_link: str) -> bool:
-    return invite_link.startswith(DISCORD_INVITE_PREFIXES)
-
-
-def build_ban_notification_embed(
-    bot_user: discord.ClientUser,
-    user: discord.User,
-    reason: str,
-    duration: Optional[str] = None,
-    unban_time: Optional[datetime] = None,
-) -> discord.Embed:
-    if duration:
-        title = t('ban.tempban_notification_title')
-        description = t('ban.tempban_notification_description')
-    else:
-        title = t('ban.ban_notification_title')
-        description = t('ban.ban_notification_description')
-
-    embed = discord.Embed(
-        title=title,
-        description=description.format(user=user.mention),
-        color=discord.Color.red(),
-        timestamp=discord.utils.utcnow(),
-    )
-    _set_bot_thumbnail(embed, bot_user)
-    _set_user_footer(embed, user)
-
-    embed.add_field(
-        name=t('ban.reason_field'),
-        value=reason or t('ban.no_reason'),
-        inline=False,
+    return (
+        member.guild_permissions.administrator
+        or any(role.id in ban_config.get('admin_roles', []) for role in member.roles)
+        or member.id in ban_config.get('admin_users', [])
     )
 
-    if duration:
-        embed.add_field(
-            name=t('ban.duration_field'),
-            value=duration,
-            inline=True,
-        )
-        if unban_time:
-            embed.add_field(
-                name=t('ban.unban_time_field'),
-                value=_discord_timestamp(unban_time),
-                inline=True,
+
+class TempbanWriteError(Exception):
+    """Discord accepted the ban but we could not persist its deadline."""
+
+
+class Moderation:
+    def __init__(self, bot, db, settings):
+        self.bot = bot
+        self.db = db
+        self.settings = settings
+        self.unbans = UnbanScheduler(bot, db)
+
+    async def ban(self, guild, user, reason, delete_days):
+        async with self.unbans.member_lock(guild.id, user.id):
+            await guild.ban(user, reason=reason, delete_message_days=delete_days)
+            # A permanent ban issued by this bot supersedes any earlier timer.
+            self.unbans.cancel(guild.id, user.id)
+            try:
+                await self.db.deactivate_tempban_by_user(user.id, guild.id)
+            except Exception:
+                logging.exception(
+                    "Failed to retire previous tempban for %s in %s. Manual review required",
+                    fmt_user(user), fmt_guild(guild),
+                )
+
+    async def tempban(
+        self, guild, user, reason, duration, period, *, moderator=None, delete_days=0, delete_seconds=None,
+    ) -> datetime | None:
+        """Return the deadline or None when this member already has a temporary ban."""
+        automatic = moderator is None
+        if automatic:
+            audit = f"Automatic @everyone spam defense: {reason} (Duration: {duration})"
+            window = {'delete_message_seconds': delete_seconds}
+            # The retained schema stores whole days, even for a shorter purge.
+            delete_days = delete_seconds // 86400
+        else:
+            audit = f"Temporary ban: {reason} (Duration: {duration})"
+            window = {'delete_message_days': delete_days}
+
+        async with self.unbans.member_lock(guild.id, user.id):
+            if await self.db.get_user_tempban(user.id, guild.id):
+                return None
+            deadline = discord.utils.utcnow() + period
+            await self.send_tempban_dm(user, guild, reason, duration, deadline)
+            await guild.ban(user, reason=audit, **window)
+
+            try:
+                ban_id = await self.db.add_tempban(
+                    user.id, guild.id, self.bot.user.id if automatic else moderator.id, reason, deadline, delete_days,
+                )
+            except Exception as exc:
+                if automatic:
+                    await self._rollback_spam_ban(guild, user)
+                else:
+                    # A manual target may already have been banned. Blind rollback
+                    # could remove an unrelated sanction.
+                    logging.exception(
+                        "Manual tempban of %s in %s was not persisted. Review the Discord ban",
+                        fmt_user(user), fmt_guild(guild),
+                    )
+                raise TempbanWriteError from exc
+
+            try:
+                self.unbans.schedule(guild, user, deadline, ban_id)
+            except Exception:
+                logging.exception(
+                    "Could not schedule unban of %s in %s. Periodic sweep will check the record",
+                    fmt_user(user), fmt_guild(guild),
+                )
+            return deadline
+
+    @staticmethod
+    async def _rollback_spam_ban(guild, user):
+        logging.exception("Failed to persist @everyone spam-defense tempban for %s in %s", fmt_user(user), fmt_guild(guild))
+        try:
+            await guild.unban(user, reason="Rolled back automatic spam ban because persistence failed")
+            logging.warning("Rolled back @everyone spam-defense ban for %s in %s", fmt_user(user), fmt_guild(guild))
+        except Exception:
+            logging.critical(
+                "Failed to roll back unpersisted spam-defense ban for %s in %s. Manual review required",
+                fmt_user(user), fmt_guild(guild), exc_info=True,
             )
-    else:
-        embed.add_field(
-            name=t('ban.duration_field'),
-            value=t('ban.permanent'),
-            inline=True,
+
+    async def mute(self, guild, user, reason, duration, period):
+        deadline = discord.utils.utcnow() + period
+        await self.send_mute_dm(user, guild, reason, duration, deadline)
+        await user.timeout(deadline, reason=reason)
+        return deadline
+
+    async def send_ban_notification(self, user: discord.User, reason: str, duration: str | None = None,
+                                    unban_time: datetime | None = None):
+        """Send ban notification to configured channel"""
+        channel_id = self.settings.get('ban_notification_channel_id')
+        if not channel_id:
+            logging.warning("Ban notification channel ID not configured")
+            return
+
+        channel = self.bot.get_channel(channel_id)
+        if not channel:
+            logging.error("Ban notification channel %s not found", fmt_channel(channel_id))
+            return
+
+        guild = channel.guild
+        bot_member = guild.get_member(self.bot.user.id)
+        perms = channel.permissions_for(bot_member)
+
+        if not perms.send_messages:
+            logging.error("Bot lacks Send Messages permission in %s", fmt_channel(channel))
+            return
+
+        if not perms.embed_links:
+            logging.error("Bot lacks Embed Links permission in %s", fmt_channel(channel))
+            return
+
+        embed = build_ban_notification_embed(
+            self.bot.user,
+            user,
+            reason,
+            duration,
+            unban_time,
         )
 
-    return embed
+        try:
+            await channel.send(embed=embed)
+            logging.info(
+                "Successfully sent ban notification for %s to %s",
+                fmt_user(user),
+                fmt_channel(channel),
+            )
+        except discord.Forbidden:
+            logging.error("Bot lacks permission to send message in %s", fmt_channel(channel))
+        except discord.HTTPException as e:
+            logging.error("Failed to send ban notification for %s: %s", fmt_user(user), e)
+        except Exception as e:
+            logging.error(f"Unexpected error sending ban notification: {type(e).__name__}: {e}")
 
+    async def send_mute_notification(self, user: discord.User, reason: str, duration: str, unmute_time: datetime):
+        """Send mute notification to configured channel"""
+        channel_id = self.settings.get('ban_notification_channel_id')
+        if not channel_id:
+            return
 
-def build_mute_notification_embed(
-    bot_user: discord.ClientUser,
-    user: discord.User,
-    reason: str,
-    duration: str,
-    unmute_time: datetime,
-) -> discord.Embed:
-    embed = discord.Embed(
-        title=t('ban.mute_notification_title'),
-        description=t('ban.mute_notification_description').format(user=user.mention),
-        color=discord.Color.yellow(),
-        timestamp=discord.utils.utcnow(),
-    )
-    _set_bot_thumbnail(embed, bot_user)
-    _set_user_footer(embed, user)
+        channel = self.bot.get_channel(channel_id)
+        if not channel:
+            return
 
-    embed.add_field(
-        name=t('ban.mute_reason_field'),
-        value=reason or t('ban.no_reason'),
-        inline=False,
-    )
-    embed.add_field(
-        name=t('ban.mute_duration_field'),
-        value=duration,
-        inline=True,
-    )
-    embed.add_field(
-        name=t('ban.mute_end_time_field'),
-        value=_discord_timestamp(unmute_time),
-        inline=True,
-    )
+        embed = build_mute_notification_embed(
+            self.bot.user,
+            user,
+            reason,
+            duration,
+            unmute_time,
+        )
 
-    return embed
+        try:
+            await channel.send(embed=embed)
+        except discord.HTTPException:
+            logging.error("Failed to send mute notification for %s", fmt_user(user))
 
+    async def send_tempban_dm(self, user: discord.User, guild: discord.Guild, reason: str, duration: str, unban_time: datetime):
+        """Send tempban notification DM to user"""
+        try:
+            embed = build_tempban_dm_embed(user, guild, reason, duration, unban_time)
 
-def build_tempban_dm_embed(
-    user: discord.User,
-    guild: discord.Guild,
-    reason: str,
-    duration: str,
-    unban_time: datetime,
-) -> discord.Embed:
-    embed = discord.Embed(
-        title=t('ban.tempban_dm_title'),
-        description=t('ban.tempban_dm_description').format(guild_name=guild.name),
-        color=discord.Color.orange(),
-        timestamp=discord.utils.utcnow(),
-    )
-    _set_guild_thumbnail(embed, guild)
+            # Create view with rejoin button if invite link is set
+            view = None
+            invite_link = self.settings.get('invite_link')
+            if invite_link:
+                view = RejoinServerView(invite_link, t('ban.rejoin_button_label'))
 
-    embed.add_field(
-        name=t('ban.tempban_dm_reason_field'),
-        value=reason,
-        inline=False,
-    )
-    embed.add_field(
-        name=t('ban.tempban_dm_duration_field'),
-        value=duration,
-        inline=True,
-    )
-    embed.add_field(
-        name=t('ban.tempban_dm_unban_time_field'),
-        value=_discord_timestamp(unban_time),
-        inline=True,
-    )
-    embed.set_footer(
-        text=t('ban.tempban_dm_footer'),
-        icon_url=user.display_avatar.url,
-    )
+            # Send DM
+            await user.send(embed=embed, view=view)
+            logging.info("Sent tempban DM to %s", fmt_user(user))
 
-    return embed
+        except discord.Forbidden:
+            logging.warning("Cannot send DM to %s - DMs disabled or blocked", fmt_user(user))
+        except Exception as e:
+            logging.error("Failed to send tempban DM to %s: %s", fmt_user(user), e)
 
+    async def send_mute_dm(self, user: discord.User, guild: discord.Guild, reason: str, duration: str, unmute_time: datetime):
+        """Send mute notification DM to user"""
+        try:
+            embed = build_mute_dm_embed(user, guild, reason, duration, unmute_time)
 
-def build_mute_dm_embed(
-    user: discord.User,
-    guild: discord.Guild,
-    reason: str,
-    duration: str,
-    unmute_time: datetime,
-) -> discord.Embed:
-    embed = discord.Embed(
-        title=t('ban.mute_dm_title'),
-        description=t('ban.mute_dm_description').format(guild_name=guild.name),
-        color=discord.Color.yellow(),
-        timestamp=discord.utils.utcnow(),
-    )
-    _set_guild_thumbnail(embed, guild)
+            # Send DM
+            await user.send(embed=embed)
+            logging.info("Sent mute DM to %s", fmt_user(user))
 
-    embed.add_field(
-        name=t('ban.mute_dm_reason_field'),
-        value=reason,
-        inline=False,
-    )
-    embed.add_field(
-        name=t('ban.mute_dm_duration_field'),
-        value=duration,
-        inline=True,
-    )
-    embed.add_field(
-        name=t('ban.mute_dm_unmute_time_field'),
-        value=_discord_timestamp(unmute_time),
-        inline=True,
-    )
-    embed.set_footer(
-        text=t('ban.mute_dm_footer'),
-        icon_url=user.display_avatar.url,
-    )
-
-    return embed
-
-
-def _discord_timestamp(value: datetime) -> str:
-    return f"<t:{int(value.timestamp())}:F>"
-
-
-def _set_bot_thumbnail(embed: discord.Embed, bot_user: discord.ClientUser) -> None:
-    if bot_user.avatar:
-        embed.set_thumbnail(url=bot_user.avatar.url)
-
-
-def _set_guild_thumbnail(embed: discord.Embed, guild: discord.Guild) -> None:
-    if guild.icon:
-        embed.set_thumbnail(url=guild.icon.url)
-
-
-def _set_user_footer(embed: discord.Embed, user: discord.User) -> None:
-    embed.set_footer(
-        text=f"User: {user.display_name}",
-        icon_url=user.display_avatar.url,
-    )
+        except discord.Forbidden:
+            logging.warning("Cannot send DM to %s - DMs disabled or blocked", fmt_user(user))
+        except Exception as e:
+            logging.error("Failed to send mute DM to %s: %s", fmt_user(user), e)

@@ -4,6 +4,7 @@ ban_success: 用户 {user} 已被封禁。
 ban_failed_permissions: 封禁用户失败：权限不足。
 ban_failed_error: 封禁用户失败：发生错误。
 tempban_success: 用户 {user} 已被临时封禁 {duration}。
+tempban_untracked: Discord 已封禁 {user}，但自动解封未登记，请管理员核对。
 mute_success: 用户 {user} 已被禁言 {duration}。
 mute_failed_permissions: 禁言用户失败：权限不足。
 mute_failed_error: 禁言用户失败：发生错误。
@@ -26,6 +27,7 @@ no_reason: 未提供原因
 reason_required: 封禁原因为必填项。
 permanent: 永久封禁
 admin_channel_only: 此指令只能在管理频道中使用。
+settings_save_failed: 封禁配置保存失败，请检查配置文件后重试。
 admin_list_title: 🔨 封禁管理员权限
 admin_roles_title: 👑 管理员身份组
 admin_users_title: 👤 管理员用户

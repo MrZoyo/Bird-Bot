@@ -34,6 +34,18 @@ class InviteLinkSyncSummary:
     marked_inactive: int = 0
 
 
+@dataclass(frozen=True)
+class PendingInviteReward:
+    id: int
+    guild_id: int
+    inviter_id: int
+    member_id: int | None
+    invite_count: int
+    points: int
+    note: str
+    total_invited_count: int
+
+
 class InviteGuardDatabaseManager(BaseDatabaseManager):
     def __init__(self, db_path: str):
         self.db_path = db_path
@@ -80,6 +92,11 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
                         description='track when lifetime invite totals were reached',
                         migrate=self._migrate_last_invite_at,
                     ),
+                    SchemaMigration(
+                        version=4,
+                        description='queue invite rewards atomically with attribution',
+                        migrate=self._migrate_pending_rewards,
+                    ),
                 ],
             )
             await db.execute('''
@@ -118,6 +135,23 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
 
     async def _migrate_add_pooled_count(self, db: aiosqlite.Connection) -> None:
         await add_column_if_missing(db, 'invite_users', 'pooled_count', 'INTEGER DEFAULT 0')
+
+    async def _migrate_pending_rewards(self, db: aiosqlite.Connection) -> None:
+        # No backfill: historical counts do not say which rewards were already paid.
+        # Shop retains the idempotency key after a paid row is deleted, so IDs
+        # must never be reused, even when the queue becomes empty.
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS invite_pending_rewards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                inviter_id INTEGER NOT NULL,
+                member_id INTEGER,
+                invite_count INTEGER NOT NULL CHECK (invite_count > 0),
+                points INTEGER NOT NULL CHECK (points > 0),
+                note TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        ''')
 
     async def _migrate_last_invite_at(self, db: aiosqlite.Connection) -> None:
         await add_column_if_missing(db, 'invite_users', 'last_invite_at', 'REAL')
@@ -375,6 +409,8 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
         inviter_id: int,
         code: str,
         now: str,
+        *,
+        reward_points_per_invite: int = 0,
     ) -> bool:
         credited_at = datetime.fromisoformat(now).timestamp()
         async with connect_database(self.db_path) as db:
@@ -415,6 +451,11 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
                 (credited_at, credited_at, now, guild_id, inviter_id),
             )
             await record_monthly_credit(db, guild_id, inviter_id, 1, now, 'attributed')
+            if reward_points_per_invite > 0:
+                await self._queue_reward(
+                    db, guild_id, inviter_id, user_id, 1, reward_points_per_invite,
+                    f"Invite reward: {user_id} via {code}", now,
+                )
             await db.commit()
             return True
 
@@ -424,6 +465,8 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
         member_ids: list[int],
         awards: list[tuple[int, str, int]],
         now: str,
+        *,
+        reward_points_per_invite: int = 0,
     ) -> bool:
         """Attribute a batch of members to a 'pooled' status without a specific inviter.
 
@@ -467,7 +510,8 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
                     (now, now, guild_id, member_id),
                 )
 
-            for inviter_id, _code, delta in awards:
+            by_inviter: dict[int, dict[str, int]] = {}
+            for inviter_id, code, delta in awards:
                 await self._ensure_user_row(db, guild_id, inviter_id, now)
                 await db.execute(
                     '''
@@ -480,9 +524,51 @@ class InviteGuardDatabaseManager(BaseDatabaseManager):
                     (delta, credited_at, credited_at, now, guild_id, inviter_id),
                 )
                 await record_monthly_credit(db, guild_id, inviter_id, delta, now, 'pooled')
+                if reward_points_per_invite > 0:
+                    codes = by_inviter.setdefault(inviter_id, {})
+                    codes[code] = codes.get(code, 0) + delta
+
+            # Keep each monthly credit, but issue a single grouped payout and
+            # notification if an inviter owns multiple links in this batch.
+            for inviter_id, codes in by_inviter.items():
+                count = sum(codes.values())
+                await self._queue_reward(
+                    db, guild_id, inviter_id, None, count, reward_points_per_invite * count,
+                    f"Pooled invite reward: {count} join(s) via {', '.join(codes)}", now,
+                )
 
             await db.commit()
             return True
+
+    @staticmethod
+    async def _queue_reward(db, guild_id, inviter_id, member_id, invite_count, points, note, now):
+        await db.execute('''
+            INSERT INTO invite_pending_rewards
+                (guild_id, inviter_id, member_id, invite_count, points, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (guild_id, inviter_id, member_id, invite_count, points, note, now))
+
+    async def pending_rewards(self, guild_id: int) -> list[PendingInviteReward]:
+        async with connect_database(self.db_path) as db:
+            rows = await db.execute_fetchall('''
+                SELECT r.id, r.guild_id, r.inviter_id, r.member_id, r.invite_count, r.points, r.note,
+                       u.invited_count + u.pooled_count
+                FROM invite_pending_rewards r
+                JOIN invite_users u ON u.guild_id=r.guild_id AND u.user_id=r.inviter_id
+                WHERE r.guild_id=? ORDER BY r.id
+            ''', (guild_id,))
+        return [PendingInviteReward(*row) for row in rows]
+
+    async def complete_reward(self, reward: PendingInviteReward) -> bool:
+        """Only the first worker acknowledging a confirmed payment may send its DM."""
+        async with connect_database(self.db_path) as db:
+            async with db.execute(
+                'DELETE FROM invite_pending_rewards WHERE guild_id=? AND id=?',
+                (reward.guild_id, reward.id),
+            ) as cursor:
+                claimed = cursor.rowcount == 1
+            await db.commit()
+            return claimed
 
     async def set_member_attribution_status(
         self,

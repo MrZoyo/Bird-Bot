@@ -1,9 +1,12 @@
+import asyncio
 import os
 import sqlite3
 import stat
+from contextlib import closing
 
 import pytest
 
+from bot.utils.db_backup import create_database_backup
 from bot.utils.db_connect import (
     DB_CREATE_KEY_FILE_ENV,
     DB_KEY_ENV,
@@ -35,8 +38,6 @@ def test_connect_database_uses_plain_sqlite_without_key(tmp_path, monkeypatch):
             await db.execute("INSERT INTO sample(value) VALUES ('ok')")
             await db.commit()
 
-    import asyncio
-
     asyncio.run(scenario())
 
     assert database_encryption_enabled() is False
@@ -59,7 +60,6 @@ def test_database_key_file_can_be_generated_on_first_use(tmp_path, monkeypatch):
 
     key = get_database_key()
 
-    assert key_file.exists()
     assert key_file.read_text(encoding="utf-8").strip() == key
     assert len(key) >= 64
     assert database_encryption_enabled() is True
@@ -79,8 +79,7 @@ def test_missing_database_key_file_requires_explicit_generation(tmp_path, monkey
     assert not key_file.exists()
 
 
-def test_load_env_file_resolves_local_key_file_path(tmp_path, monkeypatch):
-    _clear_database_key_env(monkeypatch)
+def test_load_env_file_resolves_local_key_file_path(tmp_path):
     env_file = tmp_path / ".env"
     key_file = tmp_path / ".local_secrets" / "local-test-db.key"
     environ = {}
@@ -100,8 +99,7 @@ def test_load_env_file_resolves_local_key_file_path(tmp_path, monkeypatch):
     assert environ[DB_REQUIRE_ENCRYPTION_ENV] == "1"
 
 
-def test_load_env_file_keeps_existing_environment_by_default(tmp_path, monkeypatch):
-    _clear_database_key_env(monkeypatch)
+def test_load_env_file_keeps_existing_environment_by_default(tmp_path):
     env_file = tmp_path / ".env"
     environ = {DB_KEY_FILE_ENV: "configured-by-launcher"}
     env_file.write_text(f"{DB_KEY_FILE_ENV}=local.key\n", encoding="utf-8")
@@ -136,6 +134,36 @@ def test_encrypt_database_outputs_sqlcipher_database(tmp_path, monkeypatch):
             await cursor.close()
             return row
 
-    import asyncio
-
     assert asyncio.run(scenario()) == ("secret",)
+
+
+@pytest.mark.parametrize("encrypted", [False, True], ids=["sqlite", "sqlcipher"])
+def test_online_backup_restores_committed_wal_data(tmp_path, monkeypatch, encrypted):
+    _clear_database_key_env(monkeypatch)
+    if encrypted:
+        pytest.importorskip("sqlcipher3")
+        monkeypatch.setenv(DB_KEY_ENV, "test-only-backup-key")
+        monkeypatch.setenv(DB_REQUIRE_ENCRYPTION_ENV, "1")
+
+    async def scenario():
+        source = tmp_path / "source.db"
+        folder = tmp_path / "backup"
+        async with connect_database(source) as writer:
+            assert await writer.execute_fetchall("PRAGMA journal_mode=WAL") == [("wal",)]
+            await writer.execute("CREATE TABLE sample (value INTEGER)")
+            await writer.commit()
+            await writer.execute_fetchall("PRAGMA wal_checkpoint(TRUNCATE)")
+            await writer.execute("INSERT INTO sample VALUES (42)")
+            await writer.commit()
+            assert (tmp_path / "source.db-wal").stat().st_size > 0
+            await writer.execute("INSERT INTO sample VALUES (43)")
+            snapshot = await create_database_backup(source, folder, 20)
+            assert list(folder.iterdir()) == [snapshot]
+            async with connect_database(snapshot) as restored:
+                assert await restored.execute_fetchall("PRAGMA integrity_check") == [("ok",)]
+                assert await restored.execute_fetchall("SELECT * FROM sample") == [(42,)]
+            if encrypted:
+                with closing(sqlite3.connect(snapshot)) as plain, pytest.raises(sqlite3.DatabaseError):
+                    plain.execute("SELECT * FROM sample")
+
+    asyncio.run(scenario())

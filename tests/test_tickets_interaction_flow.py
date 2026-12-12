@@ -1,540 +1,219 @@
 import asyncio
-from dataclasses import dataclass, field
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
 
-from bot.cogs.tickets import cog as tickets_cog
-from bot.cogs.tickets import modals as tickets_modals
-from bot.cogs.tickets import views as tickets_views
+import discord
+import pytest
+
 from bot.cogs.tickets.cog import TicketsCog
-from bot.cogs.tickets.modals import CloseTicketModal, TicketConfirmModal
+from bot.cogs.tickets.modals import AddUserModal, CloseTicketModal, TicketConfirmModal
 from bot.cogs.tickets.views import TicketCreateView, TicketThreadView
+from bot.utils import config
+from bot.utils.i18n import t
 
 
-TICKET_TEXT = {
-    "tickets.messages.ticket_modal_confirm_title": "Confirm {type_name}",
-    "tickets.messages.ticket_modal_confirm_label": "Type yes for {type_name}",
-    "tickets.messages.ticket_modal_confirm_placeholder": "yes",
-    "tickets.messages.ticket_confirmation_failed": "confirmation failed",
-    "tickets.messages.old_system_no_new_channel": "no ticket channel",
-    "tickets.messages.ticket_thread_not_found": "ticket channel not found",
-    "tickets.messages.ticket_create_db_error": "ticket db error",
-    "tickets.messages.ticket_created_title": "Ticket #{number} {type_name}",
-    "tickets.messages.ticket_created_creator": "Creator",
-    "tickets.messages.ticket_created_time": "Created",
-    "tickets.messages.ticket_instructions_title": "Instructions",
-    "tickets.messages.ticket_instructions": "Please wait",
-    "tickets.messages.ticket_create_success": "created {thread}",
-    "tickets.messages.ticket_created_dm_title": "Ticket created",
-    "tickets.messages.ticket_created_dm_content": "Ticket #{number} {type_name}",
-    "tickets.messages.ticket_jump_button": "Open ticket",
-    "tickets.messages.ticket_thread_create_error": "ticket create error",
-    "tickets.messages.ticket_main_title": "Contact us",
-    "tickets.messages.ticket_main_description": "Choose a ticket type",
-    "tickets.messages.ticket_create_button_label": "Create",
-    "tickets.messages.ticket_main_footer": "Ticket system",
-    "tickets.messages.ticket_accept_button": "Accept",
-    "tickets.messages.ticket_accept_button_disabled": "Accepted",
-    "tickets.messages.ticket_add_user_button": "Add user",
-    "tickets.messages.ticket_close_button": "Close",
-    "tickets.messages.ticket_admin_only": "admin only",
-    "tickets.messages.ticket_already_accepted": "already accepted",
-    "tickets.messages.ticket_accepted_title": "Accepted",
-    "tickets.messages.ticket_accepted_content": "accepted by {user}",
-    "tickets.messages.ticket_accepted_dm_title": "Accepted DM",
-    "tickets.messages.ticket_accepted_dm_content": "accepted by {user}",
-    "tickets.messages.ticket_accept_get_info_error": "accept error",
-    "tickets.messages.close_modal_title": "Close ticket",
-    "tickets.messages.close_modal_label": "Reason",
-    "tickets.messages.close_modal_placeholder": "reason",
-    "tickets.messages.ticket_already_closed": "already closed",
-    "tickets.messages.ticket_close_stats_error": "close failed",
-    "tickets.messages.close_dm_title": "Closed",
-    "tickets.messages.close_dm_content": "closed by {closer}; reason={reason}",
-    "tickets.messages.ticket_close_error": "close error",
-}
+@pytest.fixture
+def tickets(tmp_path, monkeypatch):
+    """Run the actual handlers, permission rules and SQLite writes. Fake only Discord."""
+    monkeypatch.setattr(config, "_configs", {
+        "main": {"guild_id": 1, "locale": "zh_CN", "db_path": str(tmp_path / "tickets.db")},
+        "tickets": {"admin_users": [], "admin_roles": []},
+    })
+    monkeypatch.setattr(config, "_locales", {})
 
+    async def build(existing=True):
+        events = []
 
-class FakeResponse:
-    def __init__(self, events):
-        self.events = events
-        self.messages = []
-        self.modals = []
-        self.edited_messages = []
-        self.deferred = []
-        self._done = False
+        def record(name, result=None):
+            async def perform(*args, **kwargs):
+                events.append(name)
+                return result
+            return AsyncMock(side_effect=perform)
 
-    async def send_message(self, content=None, *, embed=None, ephemeral=False, **kwargs):
-        self._done = True
-        self.events.append(("response", content or (embed.title if embed else None)))
-        self.messages.append({
-            "content": content,
-            "embed": embed,
-            "ephemeral": ephemeral,
-            **kwargs,
-        })
+        def member(uid):
+            return Mock(
+                id=uid, display_name=f"user-{uid}", mention=f"<@{uid}>", bot=False,
+                send=record(f"dm-{uid}"), get_role=lambda _: None,
+                guild_permissions=SimpleNamespace(manage_channels=False),
+            )
 
-    async def send_modal(self, modal):
-        self._done = True
-        self.events.append(("modal", type(modal).__name__))
-        self.modals.append(modal)
-
-    async def defer(self, *, ephemeral=False, **kwargs):
-        self._done = True
-        self.events.append(("defer", ephemeral))
-        self.deferred.append({"ephemeral": ephemeral, **kwargs})
-
-    async def edit_message(self, *, view=None, **kwargs):
-        self._done = True
-        self.events.append(("edit_message", type(view).__name__))
-        self.edited_messages.append({"view": view, **kwargs})
-
-    def is_done(self):
-        return self._done
-
-
-class FakeFollowup:
-    def __init__(self, events):
-        self.events = events
-        self.messages = []
-
-    async def send(self, content=None, *, embed=None, ephemeral=False, **kwargs):
-        self.events.append(("followup", content or (embed.title if embed else None)))
-        self.messages.append({
-            "content": content,
-            "embed": embed,
-            "ephemeral": ephemeral,
-            **kwargs,
-        })
-
-
-class FakeInteraction:
-    def __init__(self, user, guild, events):
-        self.user = user
-        self.guild = guild
-        self.response = FakeResponse(events)
-        self.followup = FakeFollowup(events)
-
-
-@dataclass
-class FakeUser:
-    id: int
-    display_name: str
-    name: str
-    mention: str
-    bot: bool = False
-    guild_permissions: object = field(default_factory=lambda: SimpleNamespace(manage_channels=False))
-    dms: list = field(default_factory=list)
-
-    def get_role(self, role_id):
-        return None
-
-    async def send(self, *, embed=None, view=None, **kwargs):
-        self.dms.append({"embed": embed, "view": view, **kwargs})
-
-
-class FakeMessage:
-    def __init__(self, message_id, events):
-        self.id = message_id
-        self.events = events
-        self.edits = []
-
-    async def edit(self, *, view=None, **kwargs):
-        self.events.append(("control_edit", type(view).__name__))
-        self.edits.append({"view": view, **kwargs})
-
-
-class FakeThread:
-    def __init__(self, thread_id, guild, events):
-        self.id = thread_id
-        self.guild = guild
-        self.events = events
-        self.mention = f"<#{thread_id}>"
-        self.archived = False
-        self.sent_messages = []
-        self.added_users = []
-        self.deleted = False
-        self.edits = []
-
-    async def add_user(self, user):
-        self.events.append(("thread_add_user", user.id))
-        self.added_users.append(user)
-
-    async def send(self, *, embeds=None, view=None, **kwargs):
-        self.events.append(("thread_send", type(view).__name__))
-        message = FakeMessage(888, self.events)
-        self.sent_messages.append({"embeds": embeds, "view": view, **kwargs})
-        return message
-
-    async def fetch_message(self, message_id):
-        self.events.append(("thread_fetch_message", message_id))
-        return FakeMessage(message_id, self.events)
-
-    async def delete(self):
-        self.events.append(("thread_delete", self.id))
-        self.deleted = True
-
-    async def edit(self, *, locked=False, archived=False, **kwargs):
-        self.events.append(("thread_edit", locked, archived))
-        self.archived = archived
-        self.edits.append({"locked": locked, "archived": archived, **kwargs})
-
-
-class FakeTicketChannel:
-    def __init__(self, channel_id, guild, events):
-        self.id = channel_id
-        self.guild = guild
-        self.events = events
-        self.created_threads = []
-
-    async def create_thread(self, *, name, **kwargs):
-        self.events.append(("create_thread", name))
-        thread = FakeThread(700, self.guild, self.events)
-        self.guild.threads[thread.id] = thread
-        self.created_threads.append(thread)
-        return thread
-
-
-class FakeGuild:
-    def __init__(self, guild_id=1):
-        self.id = guild_id
-        self.channels = {}
-        self.threads = {}
-        self.members = {}
-
-    def get_channel(self, channel_id):
-        return self.channels.get(channel_id)
-
-    def get_thread(self, thread_id):
-        return self.threads.get(thread_id)
-
-    def get_member(self, user_id):
-        return self.members.get(user_id)
-
-    def get_role(self, role_id):
-        return None
-
-
-class FakeBot:
-    def __init__(self, events):
-        self.events = events
-        self.user = SimpleNamespace(id=999, avatar=None)
-        self.views = []
-        self.channels = {}
-
-    def add_view(self, view):
-        self.events.append(("bot_add_view", type(view).__name__))
-        self.views.append(view)
-
-    def get_channel(self, channel_id):
-        return self.channels.get(channel_id)
-
-
-class FakeTicketsDB:
-    def __init__(self, events, *, create_success=True, accept_success=True, close_success=True):
-        self.events = events
-        self.create_success = create_success
-        self.accept_success = accept_success
-        self.close_success = close_success
-        self.config = {
-            "ticket_channel_id": 10,
-            "info_channel_id": 20,
-            "main_message_id": 30,
+        users = {uid: member(uid) for uid in (123, 456, 701, 702)}
+        guild = SimpleNamespace(id=1, get_member=users.get, get_role=lambda _: None, get_thread=lambda _: None)
+        control = SimpleNamespace(id=888, edit=record("disable"))
+        thread = Mock(
+            spec=discord.Thread, id=700, guild=guild, archived=False, mention="<#700>",
+            add_user=record("add"), send=record("controls", control), delete=record("delete"),
+            fetch_message=AsyncMock(return_value=control), edit=record("archive"),
+        )
+        parent = SimpleNamespace(id=10, create_thread=record("create", thread))
+        info = SimpleNamespace(id=20, send=record("log"))
+        guild.get_channel = {10: parent, 20: info}.get
+        bot = SimpleNamespace(
+            user=SimpleNamespace(id=999), is_ready=lambda: False, get_channel={20: info, 700: thread}.get,
+        )
+        cog = TicketsCog(bot)
+        await cog.cog_load()
+        db = cog.db_manager
+        assert await db.set_config(10, 20, 30)
+        cog.ticket_types["support"] = {
+            "description": "Support", "guide": "Describe the issue", "admin_users": [456],
         }
-        self.ticket_data = {
-            "thread_id": 700,
-            "message_id": 888,
-            "creator_id": 123,
-            "ticket_number": 7,
-            "is_accepted": 1,
-        }
+        if existing:
+            assert await db.create_ticket(thread.id, control.id, 123, "support", parent.id, 7)
 
-    async def get_config(self):
-        self.events.append(("db_get_config",))
-        return self.config
+        def interaction(uid=123):
+            return SimpleNamespace(
+                user=users[uid], guild=guild, channel=thread,
+                response=SimpleNamespace(
+                    send_message=record("response"), edit_message=record("edit"),
+                    defer=record("defer"), is_done=Mock(return_value=False),
+                ),
+                followup=SimpleNamespace(send=record("followup")),
+            )
 
-    async def get_ticket_number(self):
-        self.events.append(("db_ticket_number",))
-        return 7
+        return SimpleNamespace(
+            cog=cog, db=db, events=events, users=users, interaction=interaction,
+            parent=parent, info=info, thread=thread, control=control,
+        )
 
-    async def create_ticket(self, thread_id, message_id, creator_id, type_name, ticket_channel_id, ticket_number):
-        self.events.append(("db_create_ticket", thread_id, message_id, creator_id, type_name, ticket_number))
-        return self.create_success
-
-    async def update_ticket_message_id(self, thread_id, message_id):
-        self.events.append(("db_update_message_id", thread_id, message_id))
-        self.ticket_data["message_id"] = message_id
-        return True
-
-    async def accept_ticket(self, thread_id, accepted_by):
-        self.events.append(("db_accept_ticket", thread_id, accepted_by))
-        return self.accept_success
-
-    async def fetch_ticket(self, thread_id):
-        self.events.append(("db_fetch_ticket", thread_id))
-        return self.ticket_data
-
-    async def close_ticket(self, thread_id, closed_by, reason):
-        self.events.append(("db_close_ticket", thread_id, closed_by, reason))
-        return self.close_success
+    return build
 
 
-def _install_translations(monkeypatch):
-    translator = lambda key, **kwargs: TICKET_TEXT[key]
-    monkeypatch.setattr(tickets_cog, "t", translator)
-    monkeypatch.setattr(tickets_views, "t", translator)
-    monkeypatch.setattr(tickets_modals, "t", translator)
-
-
-def test_ticket_create_panel_pairs_each_type_with_right_side_button(monkeypatch):
-    _install_translations(monkeypatch)
-    ticket_types = {
-        f"type-{index}": {
-            "description": f"Description {index}",
-            "button_color": "b",
-        }
-        for index in range(6)
-    }
-
+def test_ticket_create_panel_pairs_each_type_with_right_side_button(tickets):
+    ticket_types = {f"type-{i}": {"description": f"Description {i}"} for i in range(6)}
     view = TicketCreateView(cog=object(), ticket_types=ticket_types)
     container = view.to_components()[0]
 
     assert view.has_components_v2() is True
     assert container["type"] == 17
-    assert container["components"][0]["content"].startswith("### Contact us")
+    assert container["components"][0]["content"].startswith("### " + t("tickets.messages.ticket_main_title"))
     type_rows = container["components"][1:-2]
-    assert [component["type"] for component in type_rows] == [14, 9, 14, 9, 14, 9, 14, 9, 14, 9, 14, 9]
+    assert [component["type"] for component in type_rows] == [14, 9] * len(ticket_types)
     assert container["components"][-2]["type"] == 14
-    assert container["components"][-1]["content"] == "-# Ticket system"
+    assert container["components"][-1]["content"] == "-# " + t("tickets.messages.ticket_main_footer")
 
-    type_sections = type_rows[1::2]
-    assert len(type_sections) == 6
-    for index, section in enumerate(type_sections):
-        assert section["type"] == 9
+    for index, section in enumerate(type_rows[1::2]):
         assert section["components"][0]["content"] == f"**type-{index}**\nDescription {index}"
-        assert section["accessory"]["label"] == "Create"
+        assert section["accessory"]["label"] == t("tickets.messages.ticket_create_button_label")
         assert section["accessory"]["custom_id"] == f"create_ticket_type-{index}"
 
 
-def _build_cog(events, db):
-    cog = object.__new__(TicketsCog)
-    cog.bot = FakeBot(events)
-    cog.db_manager = db
-    cog.conf = {"admin_roles": [], "admin_users": [], "max_admins_per_ticket": 50}
-    cog.ticket_types = {
-        "support": {
-            "description": "Support",
-            "guide": "Describe the issue",
-            "button_color": "b",
-            "admin_roles": [],
-            "admin_users": [],
-        }
-    }
-
-    async def add_admins_to_ticket(thread, type_name, creator, ticket_number):
-        events.append(("add_admins", thread.id, type_name, creator.id, ticket_number))
-
-    async def log_ticket_action(action, thread_id, user, **kwargs):
-        events.append(("log", action, thread_id, user.id))
-
-    async def is_admin_for_type(user, ticket_type=None):
-        events.append(("is_admin", user.id, ticket_type))
-        return getattr(user, "is_ticket_admin", False)
-
-    cog.add_admins_to_ticket = add_admins_to_ticket
-    cog.log_ticket_action = log_ticket_action
-    cog.is_admin_for_type = is_admin_for_type
-    return cog
+async def confirm_ticket(h):
+    interaction = h.interaction()
+    modal = TicketConfirmModal(h.cog, "support", h.cog.ticket_types["support"])
+    modal.confirm_input._value = "yes"
+    await modal.on_submit(interaction)
+    return interaction
 
 
-def test_ticket_confirmation_modal_defers_then_creates_ticket(monkeypatch):
+def test_confirmation_creates_ticket_before_logging_and_notifying(tickets):
     async def scenario():
-        _install_translations(monkeypatch)
-        events = []
-
-        class FakeCog:
-            async def create_ticket_thread(self, interaction, type_name, type_data):
-                events.append(("create_ticket_thread", type_name, type_data["guide"]))
-
-        user = FakeUser(123, "Creator", "creator", "<@123>")
-        interaction = FakeInteraction(user, FakeGuild(), events)
-        modal = TicketConfirmModal(
-            FakeCog(),
-            "support",
-            {"guide": "Describe the issue"},
+        h = await tickets(existing=False)
+        h.cog.conf["admin_users"] = [456]  # The same admin is also configured for this type.
+        interaction = await confirm_ticket(h)
+        assert h.events[0:2] == ["defer", "create"]
+        assert h.parent.create_thread.await_args.kwargs["type"] == discord.ChannelType.private_thread
+        assert h.thread.send.await_args.kwargs["view"].thread_id == 700
+        assert (await h.db.fetch_ticket(700))["message_id"] == h.control.id
+        assert await h.db.check_member_exists(700, 456)
+        interaction.followup.send.assert_awaited_once_with(
+            t("tickets.messages.ticket_create_success", thread="<#700>"), ephemeral=True,
         )
-        modal.confirm_input._value = "yes"
-
-        await modal.on_submit(interaction)
-
-        assert events == [
-            ("defer", True),
-            ("create_ticket_thread", "support", "Describe the issue"),
-        ]
+        assert h.events.index("controls") < h.events.index("followup") < h.events.index("log")
+        assert h.events.index("followup") < h.events.index("dm-456")
+        h.users[456].send.assert_awaited_once()
+        assert h.users[123].send.await_args.kwargs["embed"].title == t("tickets.messages.ticket_created_dm_title")
+        assert h.info.send.await_args.kwargs["view"].children[0].url == "https://discord.com/channels/1/700"
 
     asyncio.run(scenario())
 
 
-def test_create_ticket_thread_success_responds_before_admin_log_and_dm(monkeypatch):
+def test_failed_registration_cleans_up_new_thread(tickets):
     async def scenario():
-        _install_translations(monkeypatch)
-        events = []
-        db = FakeTicketsDB(events)
-        cog = _build_cog(events, db)
-        guild = FakeGuild()
-        channel = FakeTicketChannel(10, guild, events)
-        guild.channels[channel.id] = channel
-        user = FakeUser(123, "Creator", "creator", "<@123>")
-        guild.members[user.id] = user
-        interaction = FakeInteraction(user, guild, events)
-
-        await cog.create_ticket_thread(
-            interaction,
-            "support",
-            cog.ticket_types["support"],
-        )
-
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "db_get_config",
-            "db_ticket_number",
-            "create_thread",
-            "thread_add_user",
-            "db_create_ticket",
-            "bot_add_view",
-            "thread_send",
-            "db_update_message_id",
-            "followup",
-            "add_admins",
-            "log",
-        ]
-        assert user.dms[0]["embed"].title == "Ticket created"
-        assert interaction.followup.messages[0]["content"] == "created <#700>"
-        assert channel.created_threads[0].sent_messages[0]["view"].thread_id == 700
+        h = await tickets(existing=False)
+        h.db.create_ticket = AsyncMock(return_value=False)
+        interaction = await confirm_ticket(h)
+        assert h.events[-2:] == ["delete", "followup"]
+        interaction.followup.send.assert_awaited_once_with(t("tickets.messages.ticket_create_db_error"), ephemeral=True)
+        assert await h.db.get_active_tickets() == []
 
     asyncio.run(scenario())
 
 
-def test_create_ticket_thread_deletes_thread_when_db_create_fails(monkeypatch):
+def test_ticket_admin_actions_require_the_matching_type(tickets):
     async def scenario():
-        _install_translations(monkeypatch)
-        events = []
-        db = FakeTicketsDB(events, create_success=False)
-        cog = _build_cog(events, db)
-        guild = FakeGuild()
-        channel = FakeTicketChannel(10, guild, events)
-        guild.channels[channel.id] = channel
-        user = FakeUser(123, "Creator", "creator", "<@123>")
-        interaction = FakeInteraction(user, guild, events)
-
-        await cog.create_ticket_thread(
-            interaction,
-            "support",
-            cog.ticket_types["support"],
-        )
-
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "db_get_config",
-            "db_ticket_number",
-            "create_thread",
-            "thread_add_user",
-            "db_create_ticket",
-            "thread_delete",
-            "followup",
-        ]
-        assert interaction.followup.messages[0]["content"] == "ticket db error"
-        assert cog.bot.views == []
-        assert channel.created_threads[0].sent_messages == []
+        h = await tickets()
+        h.cog.ticket_types["other"] = {"admin_users": [123]}
+        panel = TicketThreadView(h.cog, thread_id=700, type_name="support")
+        for action in (
+            panel.accept_callback,
+            lambda interaction: TicketsCog.accept_ticket_command.callback(h.cog, interaction),
+            lambda interaction: TicketsCog.close_ticket_command.callback(h.cog, interaction, "done"),
+        ):
+            interaction = h.interaction()
+            await action(interaction)
+            interaction.response.send_message.assert_awaited_once_with(
+                t("tickets.messages.ticket_admin_only"), ephemeral=True,
+            )
+        ticket = await h.db.fetch_ticket(700)
+        assert (ticket["is_accepted"], ticket["is_closed"]) == (0, 0)
 
     asyncio.run(scenario())
 
 
-def test_accept_callback_rejects_non_admin_without_db_write(monkeypatch):
+def test_accept_button_updates_controls_before_followup_and_creator_dm(tickets):
     async def scenario():
-        _install_translations(monkeypatch)
-        events = []
-        db = FakeTicketsDB(events)
-        cog = _build_cog(events, db)
-        user = FakeUser(456, "User", "user", "<@456>")
-        interaction = FakeInteraction(user, FakeGuild(), events)
-        view = TicketThreadView(cog, thread_id=700, type_name="support")
-
-        await view.accept_callback(interaction)
-
-        assert events == [
-            ("is_admin", 456, "support"),
-            ("response", "admin only"),
-        ]
-        assert interaction.response.messages[0]["ephemeral"] is True
+        h = await tickets()
+        interaction = h.interaction(456)
+        panel = TicketThreadView(h.cog, thread_id=700, type_name="support")
+        await panel.accept_callback(interaction)
+        assert h.events == ["edit", "followup", "log", "dm-123"]
+        assert interaction.response.edit_message.await_args.kwargs["view"].children[0].disabled is True
+        assert interaction.followup.send.await_args.kwargs["embed"].title == t("tickets.messages.ticket_accepted_title")
+        assert h.users[123].send.await_args.kwargs["embed"].title == t("tickets.messages.ticket_accepted_dm_title")
+        assert (await h.db.get_ticket_history(700))["accepted_by"] == 456
 
     asyncio.run(scenario())
 
 
-def test_accept_callback_updates_view_before_followup_and_dms_creator(monkeypatch):
+def test_collaborators_can_be_added_by_command_and_modal(tickets):
     async def scenario():
-        _install_translations(monkeypatch)
-        events = []
-        db = FakeTicketsDB(events)
-        cog = _build_cog(events, db)
-        guild = FakeGuild()
-        creator = FakeUser(123, "Creator", "creator", "<@123>")
-        guild.members[creator.id] = creator
-        admin = FakeUser(456, "Admin", "admin", "<@456>")
-        admin.is_ticket_admin = True
-        interaction = FakeInteraction(admin, guild, events)
-        view = TicketThreadView(cog, thread_id=700, type_name="support")
+        h = await tickets()
+        await TicketsCog.add_user_command.callback(h.cog, h.interaction(), h.users[701])
+        modal = AddUserModal(h.cog, thread_id=700)
+        modal.user_input._value = "702"
+        await modal.on_submit(h.interaction())
 
-        await view.accept_callback(interaction)
-
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "is_admin",
-            "db_accept_ticket",
-            "bot_add_view",
-            "edit_message",
-            "followup",
-            "log",
-            "db_fetch_ticket",
-        ]
-        assert interaction.response.edited_messages[0]["view"].children[0].disabled is True
-        assert interaction.followup.messages[0]["embed"].title == "Accepted"
-        assert creator.dms[0]["embed"].title == "Accepted DM"
+        assert h.thread.add_user.await_args_list == [call(h.users[701]), call(h.users[702])]
+        assert h.events == ["add", "response", "log", "add", "response", "log", "dm-702"]
+        assert h.users[702].send.await_args.kwargs["view"].children[0].url == "https://discord.com/channels/1/700"
+        history = await h.db.get_ticket_history(700)
+        assert {m["user_id"] for m in history["members"]} == {123, 701, 702}
 
     asyncio.run(scenario())
 
 
-def test_close_ticket_modal_closes_db_before_response_and_archives_thread(monkeypatch):
+def test_admin_command_and_participant_modal_close_and_archive_their_tickets(tickets):
     async def scenario():
-        _install_translations(monkeypatch)
-        events = []
-        db = FakeTicketsDB(events)
-        cog = _build_cog(events, db)
-        guild = FakeGuild()
-        thread = FakeThread(700, guild, events)
-        guild.threads[thread.id] = thread
-        creator = FakeUser(123, "Creator", "creator", "<@123>")
-        guild.members[creator.id] = creator
-        admin = FakeUser(456, "Admin", "admin", "<@456>")
-        interaction = FakeInteraction(admin, guild, events)
-        modal = CloseTicketModal(cog, thread_id=700)
-        modal.reason_input._value = "done"
+        h = await tickets()
+        # The thread is present only on the interaction after a cold start.
+        modal = CloseTicketModal(h.cog, thread_id=700)
+        modal.reason_input._value = "resolved"
+        await modal.on_submit(h.interaction())
+        assert (await h.db.get_ticket_history(700))["closed_by"] == 123
+        assert h.events == ["response", "disable", "log", "archive", "dm-123"]
+        assert all(button.disabled for button in h.control.edit.await_args.kwargs["view"].children)
+        h.thread.edit.assert_awaited_once_with(locked=True, archived=True)
+        assert h.users[123].send.await_args.kwargs["embed"].title == t("tickets.messages.close_dm_title")
 
-        await modal.on_submit(interaction)
-
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "db_close_ticket",
-            "response",
-            "db_fetch_ticket",
-            "thread_fetch_message",
-            "db_fetch_ticket",
-            "control_edit",
-            "log",
-            "thread_edit",
-            "db_fetch_ticket",
-        ]
-        assert interaction.response.messages[0]["embed"].title == "Closed"
-        assert thread.edits == [{"locked": True, "archived": True}]
-        assert creator.dms[0]["embed"].title == "Closed"
+        h.events.clear()
+        h.thread.id = 800
+        assert await h.db.create_ticket(800, 888, 123, "support", 10, 8)
+        await TicketsCog.accept_ticket_command.callback(h.cog, h.interaction(456))
+        await TicketsCog.close_ticket_command.callback(h.cog, h.interaction(456), "done")
+        assert h.events == ["response", "log", "dm-123", "response", "disable", "log", "archive", "dm-123"]
+        row = await h.db.get_ticket_history(800)
+        assert (row["accepted_by"], row["closed_by"], row["close_reason"]) == (456, 456, "done")
+        assert "done" in h.info.send.await_args.kwargs["embed"].description
 
     asyncio.run(scenario())

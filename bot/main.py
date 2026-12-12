@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from importlib import import_module
 from logging.handlers import TimedRotatingFileHandler
@@ -5,13 +6,8 @@ from logging.handlers import TimedRotatingFileHandler
 import discord
 from discord.ext import commands
 
-from bot.utils import (
-    close_database_managers,
-    collect_database_managers_from_cogs,
-    config,
-    fmt_guild,
-    fmt_user,
-)
+from bot.utils import check_channel_validity, config, fmt_guild, fmt_user, t
+from bot.utils.db_lifecycle import close_cog_databases
 from bot.utils.paths import ensure_parent_dir
 from bot.utils.slash_translator import SlashTranslator
 
@@ -133,16 +129,56 @@ COG_SPECS = [
 
 
 class DCGameServerHelperBot(commands.Bot):
-    async def close(self) -> None:
-        # commands.Bot.close() unloads cogs first, which triggers cog_unload()
-        # and cancels background task loops. Keep the cog instances so their
-        # DB managers can be closed after those tasks stop.
-        database_managers = collect_database_managers_from_cogs(self.cogs.values())
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cog_load_status: dict[str, str] = {}
+        self.log_handlers = []
 
+    async def add_cog(self, cog, /, **kwargs):
+        name = cog.qualified_name
+        if self.get_cog(name) is not None and not kwargs.get("override"):
+            # Let discord.py reject duplicates without unloading the running cog.
+            return await super().add_cog(cog, **kwargs)
+        try:
+            await super().add_cog(cog, **kwargs)
+        except (Exception, asyncio.CancelledError):
+            self.cog_load_status[name] = "failed"
+            # A failed cog_load isn't registered for remove_cog. A later
+            # slash-command collision may also leave earlier commands and
+            # listeners behind. Only undo registrations owned by this cog.
+            for event, callback in cog.get_listeners():
+                self.remove_listener(callback, event)
+            for command in cog.get_app_commands():
+                if self.tree.get_command(command.name) is command:
+                    self.tree.remove_command(command.name)
+            try:
+                await discord.utils.maybe_coroutine(cog.cog_unload)
+            except Exception:
+                logging.exception("Failed to unload partially loaded cog %s", name)
+            finally:
+                await close_cog_databases(cog, self.cogs.values())
+            raise
+        self.cog_load_status[name] = "loaded"
+
+    async def remove_cog(self, name, /, **kwargs):
+        # Bot.close() and override=True both go through remove_cog.
+        cog = self.get_cog(name)
+        if cog is None:
+            return None
+        self.cog_load_status[name] = "unloaded"
+        try:
+            return await super().remove_cog(name, **kwargs)
+        finally:
+            await close_cog_databases(cog, self.cogs.values())
+
+    async def close(self) -> None:
         try:
             await super().close()
         finally:
-            await close_database_managers(database_managers)
+            for logger, handler in self.log_handlers:
+                logger.removeHandler(handler)
+                handler.close()
+            self.log_handlers.clear()
 
 
 def _get_missing_configs(config_names):
@@ -152,7 +188,8 @@ def _get_missing_configs(config_names):
             missing_configs.append(config_name)
             continue
 
-        if not config.reload_config(config_name, silent=True):
+        data = config.reload_config(config_name, silent=True)
+        if not isinstance(data, dict) or not data:
             missing_configs.append(config_name)
 
     return missing_configs
@@ -187,118 +224,107 @@ def create_bot():
         for guild in bot.guilds:
             if guild.id == guild_id:
                 logging.info("\n机器人已连接到服务器 %s\n", fmt_guild(guild))
-                print(f"\n机器人已连接到服务器 {guild.name}\n")
                 await bot.change_presence(activity=discord.Game(name=f"在 {guild.name} 上搬砖"))
             else:
                 logging.info("Bot not allowed to connect to %s", fmt_guild(guild))
-                print(f"Bot not allowed to connect to {guild.name}")
 
     @bot.command()
     async def synccommands(ctx):
-        try:
-            guild_id = config.get_config()['guild_id']
-            guild = discord.Object(id=guild_id)
-            # 清理 guild 级别指令副本，防止重复
-            bot.tree.clear_commands(guild=guild)
-            await bot.tree.sync(guild=guild)
-
-            global_synced = await bot.tree.sync()
-            print(f"Global commands synced via manual sync: {len(global_synced)}")
-
-            await ctx.send(f"Commands Synced! ({len(global_synced)} commands)")
-            logging.info(f"Commands successfully synced. {len(global_synced)} commands synced.")
-            print("Commands Synced!")
-        except Exception as e:
-            logging.error(f"Error syncing commands: {e}")
-            await ctx.send(f"Failed to sync commands: {e}")
-            print(f"Failed to sync commands! Error: {e}")
+        if await check_channel_validity(ctx):
+            await sync_commands_once(bot, ctx)
 
     return bot
 
 
-async def setup_bot(bot):
-    # Load configuration
-    conf = config.get_config()
-
-    log_backup_count = int(conf.get('log_backup_count', 14))
-    log_formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-
-    def _rotating_handler(path: str) -> TimedRotatingFileHandler:
-        log_path = ensure_parent_dir(path)
+def _configure_logging(bot, conf):
+    if getattr(bot, "log_handlers", None):
+        return
+    bot.log_handlers = []
+    formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
+    for name, path in (
+        (None, conf["logging_file"]),
+        ("keyword_detection", conf.get("keyword_log_file") or "./data/keyword_detection.log"),
+        ("room_activity", conf.get("room_log_file") or "./data/room_activity.log"),
+    ):
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.INFO)
+        if name:
+            logger.propagate = False
         handler = TimedRotatingFileHandler(
-            str(log_path),
-            when='midnight',
-            backupCount=log_backup_count,
-            encoding='utf-8',
+            str(ensure_parent_dir(path)), when="midnight",
+            backupCount=int(conf.get("log_backup_count", 14)), encoding="utf-8",
         )
-        handler.setFormatter(log_formatter)
-        return handler
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+        bot.log_handlers.append((logger, handler))
 
-    # Configure main logging on root logger
-    root_logger = logging.getLogger()
-    root_logger.setLevel(logging.INFO)
-    root_logger.addHandler(_rotating_handler(conf['logging_file']))
 
-    # Configure keyword detection logging
-    keyword_logger = logging.getLogger('keyword_detection')
-    keyword_logger.setLevel(logging.INFO)
-    keyword_log_file = conf.get('keyword_log_file') or './data/keyword_detection.log'
-    keyword_logger.addHandler(_rotating_handler(keyword_log_file))
-    keyword_logger.propagate = False
-
-    # Configure room activity logging
-    room_logger = logging.getLogger('room_activity')
-    room_logger.setLevel(logging.INFO)
-    room_log_file = conf.get('room_log_file') or './data/room_activity.log'
-    room_logger.addHandler(_rotating_handler(room_log_file))
-    room_logger.propagate = False
-
-    loaded_cogs = []
+async def setup_bot(bot):
+    conf = config.get_config()
+    _configure_logging(bot, conf)
+    status = bot.cog_load_status = {}
+    flags = config.get_feature_flags()
 
     for spec in COG_SPECS:
-        feature_name = spec['feature']
-        cog_name = spec['cog_name']
-
-        if not config.is_feature_enabled(feature_name):
-            logging.info(f"Skip loading {cog_name}: feature '{feature_name}' is disabled.")
-            print(f"- Skipped {cog_name}: feature '{feature_name}' is disabled.")
-            continue
-
-        missing_configs = _get_missing_configs(spec['required_configs'])
-        if missing_configs:
-            missing_text = ', '.join(missing_configs)
-            logging.info(f"Skip loading {cog_name}: missing or empty configs: {missing_text}.")
-            print(f"- Skipped {cog_name}: missing or empty configs: {missing_text}.")
+        feature = spec["feature"]
+        name = spec["cog_name"]
+        if not config.is_feature_enabled(feature):
+            if flags.get(feature) is False:
+                status[name] = "disabled"
+                logging.info("Skipped %s: feature %s is disabled", name, feature)
+            else:
+                status[name] = "invalid_config"
+                logging.error("Skipped %s: invalid feature flag %s", name, feature)
             continue
 
         try:
-            cog_class = _load_cog_class(spec['module_path'], spec['class_name'])
+            missing = _get_missing_configs(spec["required_configs"])
+            if missing:
+                status[name] = "missing_config"
+                logging.error("Skipped %s: missing, empty or invalid configs: %s", name, ", ".join(missing))
+                continue
+
+            cog_class = _load_cog_class(spec["module_path"], spec["class_name"])
             await bot.add_cog(cog_class(bot))
-            loaded_cogs.append(cog_name)
-            logging.info(f"Loaded cog: {cog_name}")
-        except Exception as e:
-            logging.error(f"Failed to load cog {cog_name}: {e}", exc_info=True)
-            print(f"✗ Failed to load {cog_name}: {e}")
+            status[name] = "loaded"
+        except Exception:
+            status[name] = "failed"
+            logging.exception("Failed to load cog %s", name)
 
-    logging.info(f"Loaded {len(loaded_cogs)} cogs: {', '.join(loaded_cogs)}")
-    print(f"Loaded {len(loaded_cogs)} cogs: {', '.join(loaded_cogs)}")
-
-    return conf['token']
+    loaded = [name for name, state in status.items() if state == "loaded"]
+    logging.info("Loaded %s cogs: %s", len(loaded), ", ".join(loaded))
 
 
-async def sync_commands_once(bot):
-    guild_id = config.get_config()['guild_id']
-    guild = discord.Object(id=guild_id)
+async def sync_commands_once(bot, ctx=None):
+    """Only publish a complete command tree, for both startup and manual sync."""
+    status = bot.cog_load_status
+    blocked = [
+        spec["cog_name"] for spec in COG_SPECS
+        if status.get(spec["cog_name"]) not in ("loaded", "disabled")
+    ]
+    conf = config.get_config()
+    if blocked or not isinstance(conf.get("features", {}), dict) or not conf.get("guild_id"):
+        logging.warning("Command sync skipped: check main configuration and cogs %s", blocked)
+        if ctx is not None:
+            await ctx.send(t("main.sync_incomplete"))
+        return
+
+    source = "Startup" if ctx is None else "Manual"
     try:
-        # Clear guild-scoped command copies so they don't duplicate the globals.
+        guild = discord.Object(id=conf["guild_id"])
+        global_synced = await bot.tree.sync()
+        # Clear guild copies only after the global commands were published.
         bot.tree.clear_commands(guild=guild)
         await bot.tree.sync(guild=guild)
-        global_synced = await bot.tree.sync()
-        logging.info(f"Startup sync: {len(global_synced)} global commands synced.")
-        print(f"Global commands synced at startup: {len(global_synced)}")
-    except discord.HTTPException as e:
-        logging.error(f"Startup command sync failed: {e}", exc_info=True)
-        print(f"Startup command sync failed: {e}")
+    except Exception:
+        logging.exception("%s command sync failed", source)
+        if ctx is not None:
+            await ctx.send(t("main.sync_failed"))
+        return
+
+    logging.info("%s sync: %s global commands synced.", source, len(global_synced))
+    if ctx is not None:
+        await ctx.send(t("main.sync_complete", count=len(global_synced)))
 
 
 async def setup_hook(bot):

@@ -59,20 +59,16 @@ class FakePanelDB:
             "message_id": 20,
             "created_date": "2000-01-01",
         }]
-        self.deactivated = []
-        self.resets = []
 
     async def get_active_checkin_embeds(self):
         return self.active_embeds
 
     async def deactivate_checkin_embed(self, embed_id):
         self.events.append(("deactivate", embed_id))
-        self.deactivated.append(embed_id)
         return True
 
     async def reset_daily_embed_stats(self, date_str, *, embed_id=None):
         self.events.append(("reset", date_str, embed_id))
-        self.resets.append((date_str, embed_id))
         return True
 
 
@@ -83,11 +79,9 @@ def _build_cog(events, *, fetch_exception=None):
     cog.db = FakePanelDB(events)
 
     async def create_daily_checkin_view(date_str):
-        events.append(("create_view", date_str))
         return SimpleNamespace(date=date_str)
 
     def create_checkin_image_file():
-        events.append(("create_file",))
         return SimpleNamespace(filename="checkin.png")
 
     cog.create_daily_checkin_view = create_daily_checkin_view
@@ -103,7 +97,6 @@ def test_transient_discord_fetch_failure_keeps_panel_active_for_retry():
         await ShopCog.update_checkin_embeds_after_checkin(cog, user_id=42)
 
         assert events == [("fetch_message", 20)]
-        assert cog.db.deactivated == []
 
     asyncio.run(scenario())
 
@@ -119,7 +112,6 @@ def test_missing_discord_message_deactivates_panel():
             ("fetch_message", 20),
             ("deactivate", 3),
         ]
-        assert cog.db.deactivated == [3]
 
     asyncio.run(scenario())
 
@@ -131,17 +123,11 @@ def test_daily_refresh_marks_only_panel_after_message_edit_succeeds():
 
         await ShopCog.update_daily_embeds.coro(cog)
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "fetch_message",
-            "create_view",
-            "create_file",
-            "edit",
-            "reset",
-        ]
-        view_date = next(event[1] for event in events if event[0] == "create_view")
-        assert cog.db.resets == [(view_date, 3)]
-        assert event_names.index("edit") < event_names.index("reset")
+        fetch, edit, reset = events
+        assert fetch == ("fetch_message", 20)
+        assert edit[0] == "edit"
+        assert edit[1]["attachments"][0].filename == "checkin.png"
+        assert reset == ("reset", edit[1]["view"].date, 3)
 
     asyncio.run(scenario())
 
@@ -154,7 +140,5 @@ def test_failed_daily_refresh_does_not_advance_panel_date():
         await ShopCog.update_daily_embeds.coro(cog)
 
         assert events == [("fetch_message", 20)]
-        assert cog.db.resets == []
-        assert cog.db.deactivated == []
 
     asyncio.run(scenario())
