@@ -1,9 +1,11 @@
 import asyncio
-import re
+import discord
+import pytest
+from discord.http import handle_message_parameters
 from types import SimpleNamespace
 
 from bot.cogs.teamup_display.cog import TeamupDisplayCog
-from bot.cogs.teamup_display.rendering import fit_sections, text_length
+from bot.cogs.teamup_display.rendering import Entry, build_pages, text_length
 from bot.utils.db_connect import connect_database
 from bot.utils.invitation_db import InvitationDatabaseManager
 from bot.utils.teamup_display_manager import TeamupDisplayManager
@@ -61,29 +63,57 @@ def test_same_room_republish_restarts_display_window(tmp_path):
     asyncio.run(scenario())
 
 
-def test_overflow_keeps_complete_entries_links_and_counts_omissions():
-    lines = [f'🔍 `招募{i}😀`\n🏠 2 人 | ⏳ <t:1790880000:R>\n📍https://discord.com/channels/123456789012345678/{i:018}'
-             for i in range(60)]
-    description = fit_sections([('游戏一', lines[:40]), ('游戏二', lines[40:])])
-    shown = re.findall(r'https://discord.com/channels/\d+/(\d+)', description)
-    assert 0 < len(shown) < 60
-    assert text_length(description) <= 4096
-    assert len(description) <= 4096
-    assert shown == [f'{i:018}' for i in range(len(shown))]
-    assert f'另有 {60 - len(shown)} 条' in description
-    assert description.count('`') == 2 * len(shown)
-    assert all(line in description for line in lines[:len(shown)])
-    assert '游戏二' not in description or lines[40] in description
+def _verify_pages(pages):
+    links = []
+    for page in pages:
+        with handle_message_parameters(view=page, allowed_mentions=discord.AllowedMentions.none()) as params:
+            assert params.payload['flags'] & 32768
+            assert params.payload['allowed_mentions'] == {'parse': []}
+            def walk(blocks):
+                for block in blocks:
+                    yield block
+                    yield from walk(block.get('components', []))
+                    if 'accessory' in block:
+                        yield from walk([block['accessory']])
+            blocks = list(walk(params.payload['components']))
+            assert len(blocks) == page.total_children_count <= 40
+            assert sum(text_length(b['content']) for b in blocks if b['type'] == 10) <= 4000
+            buttons = [b for b in blocks if b['type'] == 2]
+            assert 0 < len(buttons) <= 10
+            assert all(b['style'] == 5 for b in buttons)
+            links.extend(b['url'] for b in buttons)
+    return links
 
 
-def test_fitting_entries_keep_existing_layout_and_oversized_single_entry_is_safe():
-    assert fit_sections([('游戏一', ['first', 'second']), ('游戏二', ['third'])]) == (
-        '\n**游戏一**\nfirst\n\nsecond\n\n**游戏二**\nthird'
-    )
-    description = fit_sections([('游戏', ['😀' * 2500])])
-    assert '另有 1 条' in description
-    assert text_length(description) <= 4096
-    assert '**游戏**' not in description
+@pytest.mark.parametrize('size,expected', [(1,[1]), (10,[10]), (11,[10,1]), (21,[10,10,1]), (60,[10]*6)])
+def test_complete_entries_and_direct_links_across_pages(size, expected):
+    entries = [Entry('🎮 游戏', f'第{i}队', f'https://discord.com/channels/30/{i}') for i in range(size)]
+    pages = build_pages(entries, color=10039500, thumbnail='https://example.com/image.gif', create_url=None)
+    assert _verify_pages(pages) == [e.url for e in entries]
+    assert [sum(isinstance(item, discord.ui.Button) for item in page.walk_children())
+            for page in pages] == expected
+    for i, page in enumerate(pages, 1):
+        content = [item.content for item in page.walk_children() if isinstance(item, discord.ui.TextDisplay)]
+        assert f'{size} 支队伍正在招募' in content[0]
+        if len(pages)>1:
+            assert f'{i}/{len(pages)}' in content[0]
+        assert f'🎮 游戏　{size} 队' in content[1]
+
+
+def test_many_categories_and_long_unicode_split_early_without_dropping_teams():
+    for games, body in [(10, '招募'), (1, '😀' * 255)]:
+        entries = [Entry(f'游戏{i*games//10}', f'{i} {body}', f'https://discord.com/channels/30/{i}')
+                   for i in range(10)]
+        pages = build_pages(entries, color=10039500, thumbnail='https://example.com/avatar.png', create_url=None)
+        assert len(pages) == 2
+        assert _verify_pages(pages) == [e.url for e in entries]
+
+
+def test_empty_board_has_only_creation_link_and_no_retry_instruction():
+    page, = build_pages([], color=1, thumbnail=None, create_url='https://discord.com/channels/30/50')
+    assert _verify_pages([page]) == ['https://discord.com/channels/30/50']
+    text = ''.join(i.content for i in page.walk_children() if isinstance(i, discord.ui.TextDisplay))
+    assert '暂无招募' in text and '这会儿还没人发车' in text and '再发一次' not in text
 
 
 def test_real_board_render_hides_old_rows_and_bounds_busy_board(tmp_path):
@@ -98,17 +128,21 @@ def test_real_board_render_hides_old_rows_and_bounds_busy_board(tmp_path):
         cog = object.__new__(TeamupDisplayCog)
         cog.bot = SimpleNamespace(
             user=SimpleNamespace(avatar=None), get_user=lambda _: None,
-            get_channel=lambda cid: SimpleNamespace(id=cid, guild=SimpleNamespace(id=123456789012345678), members=[1, 2]),
+            get_guild=lambda _: SimpleNamespace(id=123456789012345678),
+            get_channel=lambda cid: SimpleNamespace(id=cid, members=[1], guild=SimpleNamespace(
+                id=123456789012345678, get_member=lambda _: SimpleNamespace(display_name='小鸟'))),
         )
         cog.db_manager = manager
         cog.invitation_expire_minutes = 5
         cog.max_content_length = 50
         cog.embed_color = 10039500
-        cog.emojis = dict(search='🔍', players='🏠', time='⏳', link='📍')
-        embed = await cog.create_display_embed()
-        assert 'OLD_SENTINEL' not in embed.description
-        assert text_length(embed.description) <= 4096
-        assert text_length(embed.title + embed.description + embed.footer.text) <= 6000
-        assert '暂未展示' in embed.description
+        cog.main_config = {'guild_id': 123456789012345678}
+        pages = await cog.create_display_pages()
+        assert len(pages) == 6
+        assert _verify_pages(pages) == [f'https://discord.com/channels/123456789012345678/{i}'
+                                         for i in range(1059, 999, -1)]
+        for page in pages:
+            text = ''.join(i.content for i in page.walk_children() if isinstance(i, discord.ui.TextDisplay))
+            assert 'OLD_SENTINEL' not in text and '房内 1 人 · 小鸟' in text
         assert (await db.get(old['id']))['status'] == 'active'
     asyncio.run(scenario())

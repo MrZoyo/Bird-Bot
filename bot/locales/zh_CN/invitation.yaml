@@ -1,6 +1,8 @@
-default_create_room_button: 📣 点我创建房间！
-illegal_team_response: '{mention}，本频道不允许私拉，先创个房间吧~'
-single_person_waiting_response: '{mention}，不如你先来发车~'
+default_create_room_button: ⚡ 创建公共房间！
+illegal_team_title: 🐣 先开个房，再喊队友！
+illegal_team_response: '{mention} 这里不允许私拉哦。先加入语音房，让队友能直接找到你。'
+single_person_waiting_title: 🐣 一个人也能发车！
+single_person_waiting_response: '{mention} 先开个公共语音房吧。发个邀请队友就能点进来找你啦。'
 failed_invite_responses: 创建邀请链接时出错，请检查我的权限。
 invite_button_label: 📣 点我进入房间！
 roomfull_button_label: 🚫标记已满

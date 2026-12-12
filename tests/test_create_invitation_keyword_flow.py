@@ -1,7 +1,12 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import discord
+from discord.http import handle_message_parameters
 
 from bot.cogs.create_invitation import cog as invitation_cog
+from bot.cogs import teamup_art
 from bot.cogs.create_invitation.cog import (
     CreateInvitationCog,
     find_teamup_keyword_matches,
@@ -22,7 +27,7 @@ class FakeMessage:
         self.guild = SimpleNamespace(id=789)
         self.replies = []
 
-    async def reply(self, content, **kwargs):
+    async def reply(self, content=None, **kwargs):
         self.replies.append({"content": content, **kwargs})
 
 
@@ -48,44 +53,95 @@ def test_single_person_waiting_requires_a_basic_teamup_match():
     assert find_teamup_keyword_matches("一q") == []
 
 
+def _cog(monkeypatch):
+    monkeypatch.setattr(invitation_cog, "log_keyword_detection", lambda *args: None)
+    cog = object.__new__(CreateInvitationCog)
+    cog.bot = SimpleNamespace(user=SimpleNamespace(id=999, avatar=None))
+    cog.conf = {"ignore_channel_ids": []}
+    cog.ignore_user_ids = []
+    cog.ignore_channel_message = "ignored"
+    cog.default_create_room_channel_id = 321
+    cog.failed_invite_responses = "publish failed"
+    return cog
+
+
+def _check_prompt(payload, *, solo, thumbnail):
+    assert payload.get("content") is None
+    assert "file" not in payload and "delete_after" not in payload
+    with handle_message_parameters(
+        view=payload["view"], allowed_mentions=payload["allowed_mentions"],
+        previous_allowed_mentions=discord.AllowedMentions.all(),
+    ) as params:
+        data = params.payload
+        assert data["flags"] & 32768
+        assert data["allowed_mentions"] == {"parse": [], "users": [123]}
+        panel, = data["components"]
+        assert panel["type"] == 17
+        assert panel["accent_color"] == (0x9786FA if solo else 0xF3AD50)
+        body, row = panel["components"]
+        if thumbnail:
+            assert body["type"] == 9
+            assert body["accessory"]["media"]["url"] == thumbnail
+            body, = body["components"]
+        assert body["type"] == 10
+        assert body["content"].splitlines() == (
+            ["### 🐣 一个人也能发车！", "<@123> 先开个公共语音房吧。发个邀请队友就能点进来找你啦。"]
+            if solo else
+            ["### 🐣 先开个房，再喊队友！", "<@123> 这里不允许私拉哦。先加入语音房，让队友能直接找到你。"]
+        )
+        button, = row["components"]
+        assert button["label"] == "⚡ 创建公共房间！"
+        assert button["style"] == discord.ButtonStyle.link.value
+        assert button["url"] == "https://discord.com/channels/789/321"
+
+
 def test_messages_outside_voice_use_contextual_room_prompt(monkeypatch):
     async def scenario():
-        monkeypatch.setattr(invitation_cog, "log_keyword_detection", lambda *args: None)
-        monkeypatch.setattr(
-            invitation_cog,
-            "DefaultRoomView",
-            lambda bot, url: SimpleNamespace(bot=bot, url=url),
-        )
-
-        bot = SimpleNamespace(user=SimpleNamespace(id=999))
-        cog = object.__new__(CreateInvitationCog)
-        cog.bot = bot
-        cog.conf = {"ignore_channel_ids": []}
-        cog.ignore_user_ids = []
-        cog.ignore_channel_message = "ignored"
-        cog.default_create_room_channel_id = 321
-        cog.single_person_waiting_response = "{mention}，不如你先来发车~"
-        cog.illegal_team_response = "{mention}，本频道不允许私拉，先创个房间吧~"
-
-        cases = {
-            "一等全世界": "<@123>，不如你先来发车~",
-            "1q4": "<@123>，不如你先来发车~",
-            "hks-q4": "<@123>，本频道不允许私拉，先创个房间吧~",
-            "HKS-q4": "<@123>，本频道不允许私拉，先创个房间吧~",
-            "缺1": "<@123>，本频道不允许私拉，先创个房间吧~",
-            "等2": "<@123>，本频道不允许私拉，先创个房间吧~",
-        }
-        for content, expected in cases.items():
+        cog = _cog(monkeypatch)
+        thumbnail = "https://media.discordapp.net/stickers/456.gif"
+        sticker = SimpleNamespace(available=True, name="test", url=thumbnail)
+        monkeypatch.setattr(teamup_art, "_archived_names", lambda: {"test"})
+        for content in ("一等全世界", "1q4", "hks-q4", "HKS-q4", "缺1", "等2", "缺1 @everyone <@999>"):
             message = FakeMessage(content)
+            message.author.guild = SimpleNamespace(stickers=[sticker])
             await cog.on_message(message)
-
-            assert len(message.replies) == 1
-            assert message.replies[0]["content"] == expected
-            assert message.replies[0]["view"].url.endswith("/789/321")
+            reply, = message.replies
+            _check_prompt(reply, solo=content in ("一等全世界", "1q4"), thumbnail=thumbnail)
 
         for content in ("稍微一等", "1等", "一q", "abc-q4"):
             message = FakeMessage(content)
             await cog.on_message(message)
             assert message.replies == []
+
+    asyncio.run(scenario())
+
+
+def test_slash_outside_voice_uses_regular_card_without_art(monkeypatch):
+    async def scenario():
+        cog = _cog(monkeypatch)
+        message = FakeMessage("缺1")
+        interaction = SimpleNamespace(
+            user=message.author, guild=message.guild,
+            response=AsyncMock(), followup=AsyncMock(),
+        )
+        await CreateInvitationCog.invitation.callback(cog, interaction, title="缺1 @everyone <@222>")
+        interaction.response.defer.assert_awaited_once()
+        interaction.followup.send.assert_awaited_once()
+        _check_prompt(interaction.followup.send.await_args.kwargs, solo=False, thumbnail=None)
+
+    asyncio.run(scenario())
+
+
+def test_publication_failure_never_attaches_a_room_prompt_or_exposes_exception(monkeypatch):
+    async def scenario():
+        cog = _cog(monkeypatch)
+        cog.lifecycle = SimpleNamespace(publish=AsyncMock(side_effect=RuntimeError("internal detail")))
+        message = FakeMessage("缺1")
+        message.author.voice = SimpleNamespace(channel=SimpleNamespace(id=1))
+        await cog.on_message(message)
+        reply, = message.replies
+        assert reply["content"] == cog.failed_invite_responses
+        assert "view" not in reply
+        assert reply["allowed_mentions"].to_dict() == {"parse": []}
 
     asyncio.run(scenario())

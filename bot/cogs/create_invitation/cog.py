@@ -78,10 +78,6 @@ class CreateInvitationCog(commands.Cog):
         self.lifecycle = InvitationLifecycle(bot, self.invitation_db, self.role_db)
 
         self.conf = config.get_config('invitation')
-        self.illegal_team_response = t('invitation.illegal_team_response')
-        self.single_person_waiting_response = t(
-            'invitation.single_person_waiting_response'
-        )
         self.default_invite_embed_title = t('invitation.default_invite_embed_title')
         self.default_create_room_channel_id = self.conf['default_create_room_channel_id']
         self.ignore_channel_message = t('invitation.ignore_channel_message')
@@ -119,14 +115,20 @@ class CreateInvitationCog(commands.Cog):
         if isinstance(channel, discord.VoiceChannel):
             await self.lifecycle.room_deleted(channel.id, voice_channel=channel)
 
+    async def _send_room_prompt(self, send, guild_id, author, *, solo=False):
+        url = f"https://discord.com/channels/{guild_id}/{self.default_create_room_channel_id}"
+        mentions = discord.AllowedMentions(everyone=False, roles=False, users=[author], replied_user=False)
+        view = DefaultRoomView(self.bot, url, author, solo=solo)
+        await send(view=view, allowed_mentions=mentions)
+
     @commands.Cog.listener()
     async def on_message(self, message):
         # If the message author is the bot itself, return immediately
         if message.author == self.bot.user:
             return
 
-        # If the message author is a bot, return immediately
-        if message.author.bot:
+        # Room links and voice state only exist inside a guild.
+        if message.author.bot or not message.guild:
             return
 
         # 检查是否满足忽略条件：仅有6个字符且不包含等号、中文字、空格，
@@ -150,9 +152,6 @@ class CreateInvitationCog(commands.Cog):
         keyword_matches = find_teamup_keyword_matches(message.content)
         valid_matches = [match.group(0) for match in keyword_matches]
 
-        # Define a default value for reply_message
-        reply_message = ""
-
         if valid_matches:
             # Check if the message is in an ignored channel
             if message.channel.id in self.conf['ignore_channel_ids']:
@@ -164,33 +163,19 @@ class CreateInvitationCog(commands.Cog):
 
             # Check if the author is in a voice channel
             if message.author.voice and message.author.voice.channel:
+                channel = message.author.voice.channel
                 try:
-                    channel = message.author.voice.channel
-
                     await self.lifecycle.publish(message, channel)
-
-                except Exception as e:
-                    reply_message = self.failed_invite_responses + str(e)
-
+                except Exception:
+                    logging.exception(
+                        "Could not publish team-up for %s in %s", fmt_user(message.author), fmt_channel(channel),
+                    )
+                    await message.reply(self.failed_invite_responses, allowed_mentions=discord.AllowedMentions.none())
             else:
-                response_template = (
-                    self.single_person_waiting_response
-                    if is_single_person_waiting(message.content, keyword_matches)
-                    else self.illegal_team_response
+                await self._send_room_prompt(
+                    message.reply, message.guild.id, message.author,
+                    solo=is_single_person_waiting(message.content, keyword_matches),
                 )
-                reply_message = response_template.format(mention=message.author.mention)
-
-                # Create the URL for the default room
-                guild_id = message.guild.id
-                default_room_url = f"https://discord.com/channels/{guild_id}/{self.default_create_room_channel_id}"
-                view = DefaultRoomView(self.bot, default_room_url)
-
-            # Only reply if reply_message is not empty
-            if reply_message:
-                await message.reply(reply_message, view=view)
-            # Ends after replying to the first match, ensuring that not repeatedly reply to
-            # the same message with multiple matches
-            return
 
     @app_commands.command(
         name="invt",
@@ -211,24 +196,20 @@ class CreateInvitationCog(commands.Cog):
         await interaction.response.defer()
 
         if interaction.user.voice and interaction.user.voice.channel:
+            channel = interaction.user.voice.channel
             try:
-                channel = interaction.user.voice.channel
-
                 await self.lifecycle.publish(
                     interaction, channel, title=title or self.default_invite_embed_title,
                 )
-
-            except Exception as e:
-                await interaction.followup.send(f"Failed to create an invitation: {str(e)}")
+            except Exception:
+                logging.exception(
+                    "Could not publish team-up for %s in %s", fmt_user(interaction.user), fmt_channel(channel),
+                )
+                await interaction.followup.send(
+                    self.failed_invite_responses, allowed_mentions=discord.AllowedMentions.none(),
+                )
         else:
-            reply_message = self.illegal_team_response.format(mention=interaction.user.mention)
-
-            # Create the URL for the default room
-            guild_id = interaction.guild.id
-            default_room_url = f"https://discord.com/channels/{guild_id}/{self.default_create_room_channel_id}"
-            view = DefaultRoomView(self.bot, default_room_url)
-
-            await interaction.followup.send(reply_message, view=view)
+            await self._send_room_prompt(interaction.followup.send, interaction.guild.id, interaction.user)
 
     async def save_config(self):
         """Persist invitation config via the unified writer (see P2-3).

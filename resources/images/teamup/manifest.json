@@ -1,0 +1,157 @@
+{
+  "bird-01.gif": {
+    "name": "舔舔鸟",
+    "frames": 30,
+    "sha256": "db7c08f2f1de1c97fc3a558faf0008f693d5a265c70fae0d7a34064693ec6c77"
+  },
+  "bird-02.gif": {
+    "name": "BINGO鸟~",
+    "frames": 30,
+    "sha256": "fffc2f633418b9ff5493fa8d871ceb1836d1e97f010598a22c1f77402d1fb2a4"
+  },
+  "bird-03.gif": {
+    "name": "宕机鸟~",
+    "frames": 30,
+    "sha256": "2fd321574c6276f8379daeacb48146e673dd30c19d4574ab52e1a8a90711ad8c"
+  },
+  "bird-04.gif": {
+    "name": "赛高鸟~",
+    "frames": 30,
+    "sha256": "1b93326cb7863e87a5fa5bd6863cece1c41066f37e847183decf85798dfdad59"
+  },
+  "bird-05.gif": {
+    "name": "喵呜鸟~",
+    "frames": 30,
+    "sha256": "3f59d77b8330f4813fc9320c6bf53b66425023a450cf46e5c8a4b88641eca03c"
+  },
+  "bird-06.gif": {
+    "name": "哒咩鸟~",
+    "frames": 30,
+    "sha256": "48741aa9ad12682e248886ce9af38c9294eb2867d80140d0b7f1bd6069fc8e97"
+  },
+  "bird-07.gif": {
+    "name": "亚达鸟~",
+    "frames": 30,
+    "sha256": "39c94da189fb52cbc8154c887643efb89a4af6b295b91b357b8e083791efd334"
+  },
+  "bird-08.gif": {
+    "name": "okay鸟~",
+    "frames": 30,
+    "sha256": "f70f9ceb9fb337267fcb727664364723af9471f886237d1add1b0c955b57ef77"
+  },
+  "bird-09.gif": {
+    "name": "不亏是我鸟~",
+    "frames": 30,
+    "sha256": "899e839268b570e98b0e7af1d92f9766d80e1ec37c29a8d4a79a63b87f9528fb"
+  },
+  "bird-10.gif": {
+    "name": "吃草了鸟~",
+    "frames": 30,
+    "sha256": "b7636c8f54b09a705e8d6ae0f865fc33e1c9eb48da09db4dc2dc0de72b6a46d5"
+  },
+  "bird-11.gif": {
+    "name": "啊咧咧鸟~",
+    "frames": 30,
+    "sha256": "520c01fea3ac7d4b108023a484a18aa733e2ee5e4f17026c5cdc6cf321926f54"
+  },
+  "bird-12.gif": {
+    "name": "hidoi鸟~",
+    "frames": 30,
+    "sha256": "3a37e9b3558b7a35dca9101d641327f1859ed2edd8e39ae4e8df7ec5212abae4"
+  },
+  "bird-13.gif": {
+    "name": "困困鸟~",
+    "frames": 30,
+    "sha256": "ad4eae8c86e782c330c363dcf492c532f65ce902ada7ad67fa19065b5b79f2eb"
+  },
+  "bird-14.gif": {
+    "name": "hentai鸟！",
+    "frames": 33,
+    "sha256": "b39ea08b4ae6bc7b9d5938608fb21d985e9f2e53027939c9853f6d6622d77d71"
+  },
+  "bird-15.gif": {
+    "name": "要歇逼鸟~",
+    "frames": 41,
+    "sha256": "964971209908039ded1e3c5c1cefed0348f9b06cca23f0a02a17ab678af27b3b"
+  },
+  "bird-16.gif": {
+    "name": "乖巧鸟~",
+    "frames": 30,
+    "sha256": "7cfe53050f7dc1891ce846d560bdaee9368128b1413bfd5fb38d28dd3bffe800"
+  },
+  "bird-17.gif": {
+    "name": "盯———鸟~",
+    "frames": 37,
+    "sha256": "c535776bfad6cb040bdd714972564e54c68a2af08ff587fb790e46d9a5516280"
+  },
+  "bird-18.gif": {
+    "name": "看看大小鸟~",
+    "frames": 35,
+    "sha256": "05feee39563dd8967441f98c580ed9fe6a604a43a610153c2486e0cd7229ae42"
+  },
+  "bird-19.gif": {
+    "name": "星星眼鸟~",
+    "frames": 29,
+    "sha256": "90d18518898ef3b312d48217040c49f4a48dab28ab14661ba99a16d0f3116338"
+  },
+  "bird-20.gif": {
+    "name": "好好笑鸟~",
+    "frames": 35,
+    "sha256": "456623eafabe550ba5f607e03c0d00f87aaf42f689292727a0509bc445efc478"
+  },
+  "bird-21.gif": {
+    "name": "溜溜鸟~",
+    "frames": 38,
+    "sha256": "e6f7f0782158b8701fc5bcb2e290c3cb79c1a492d20c6bf2efbd129d53c2f7d7"
+  },
+  "bird-22.gif": {
+    "name": "淹死鸟~",
+    "frames": 39,
+    "sha256": "fb5480054c00d30a113d2c424773fd364e91070c2f6938add51be980c72f450d"
+  },
+  "bird-23.gif": {
+    "name": "窥子鸟~",
+    "frames": 40,
+    "sha256": "746f44fbc745f5c9981af8609a1bd2156d41a855ae74a220962f9befbad73a5f"
+  },
+  "bird-24.gif": {
+    "name": "发财鸟~",
+    "frames": 30,
+    "sha256": "db2277fe467f74cd66376a609309879f3bf38e0746ac08a33db96f661f23e865"
+  },
+  "bird-25.gif": {
+    "name": "收钱吧到账鸟~",
+    "frames": 30,
+    "sha256": "ed951b3abaee3e17297e7fceae53a52e2269ff46fa7949b859478d16c6084c07"
+  },
+  "bird-26.gif": {
+    "name": "富婆鸟~",
+    "frames": 30,
+    "sha256": "7f1cf1b1b86436068844db355ab3746cc6d0e47558554fa4689ce2dcace74882"
+  },
+  "bird-27.gif": {
+    "name": "爱死了鸟~",
+    "frames": 24,
+    "sha256": "09cfc438fd947d36d230bbe4e14577f5386b8a94a27266de4ee47767f3a473d0"
+  },
+  "bird-28.gif": {
+    "name": "就吃一口鸟~",
+    "frames": 21,
+    "sha256": "4fb50bd8c5adfaa7f6022aea27f7a0527487945e25837e1029e5744e5a424f0d"
+  },
+  "bird-29.gif": {
+    "name": "被rua了鸟~",
+    "frames": 29,
+    "sha256": "8870ab2c4f95efede9a416a451fde1d81abb849841edcfeb8904cc7b77efbfe5"
+  },
+  "bird-30.gif": {
+    "name": "被锤了鸟~",
+    "frames": 30,
+    "sha256": "3174183cda88c5bee4c49cabd2f866c15a1f21b6c341ebcdc166587b0885075b"
+  },
+  "bird-31.gif": {
+    "name": "小丑鸟~",
+    "frames": 35,
+    "sha256": "8d0280a82f078661d12bc387669415ae8198e104e0bf04b68e72587e58cceb6a"
+  }
+}

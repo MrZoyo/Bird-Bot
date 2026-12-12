@@ -1,6 +1,7 @@
 import discord
 from discord.utils import format_dt
 
+from bot.cogs.teamup_art import teamup_thumbnail
 from bot.utils import config
 from bot.utils.components_v2 import build_panel_container
 from bot.utils.i18n import t
@@ -116,18 +117,12 @@ class TeamInvitationView(discord.ui.LayoutView):
         if signature:
             description_parts.append(signature)
 
-        thumbnail_url = None
-        if author.avatar:
-            thumbnail_url = author.avatar.url
-        elif self.bot.user.avatar:
-            thumbnail_url = self.bot.user.avatar.url
-
         self.clear_items()
         self.add_item(build_panel_container(
             title=panel_title,
             description="\n\n".join(description_parts),
             accent_color=discord.Color.blue(),
-            thumbnail_url=thumbnail_url,
+            thumbnail_url=teamup_thumbnail(self.bot, author),
             buttons=[self.invite_button, self.room_full_button],
         ))
 
@@ -137,13 +132,24 @@ class TeamInvitationView(discord.ui.LayoutView):
         )
 
 
-class DefaultRoomView(discord.ui.View):
-    def __init__(self, bot, url):
-        super().__init__(timeout=600)
-        self.bot = bot
-        self.url = url
-        self.conf = config.get_config('invitation')
-        self.default_create_room_channel_id = self.conf['default_create_room_channel_id']
-        self.default_create_room_button = t('invitation.default_create_room_button')
+class DefaultRoomView(discord.ui.LayoutView):
+    """Direct members to the configured public room creator without creating an invite."""
 
-        self.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=self.default_create_room_button, url=self.url))
+    def __init__(self, bot, url: str, author, *, solo: bool):
+        super().__init__(timeout=600)
+        if solo:
+            title = t('invitation.single_person_waiting_title')
+            description = t('invitation.single_person_waiting_response', mention=author.mention)
+        else:
+            title = t('invitation.illegal_team_title')
+            description = t('invitation.illegal_team_response', mention=author.mention)
+
+        self.add_item(build_panel_container(
+            title=title,
+            description=description,
+            accent_color=0x9786FA if solo else 0xF3AD50,
+            thumbnail_url=teamup_thumbnail(bot, author),
+            buttons=[discord.ui.Button(
+                style=discord.ButtonStyle.link, label=t('invitation.default_create_room_button'), url=url,
+            )],
+        ))

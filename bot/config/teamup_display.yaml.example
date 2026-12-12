@@ -1,17 +1,17 @@
 # 组队展示板配置。
-# 这里保存展示板刷新/截断参数和展示用 emoji；展示板消息、游戏类型和邀请记录保存在数据库。
+# 这里保存展示板刷新/截断参数和旧版兼容字段；展示板消息、游戏类型和邀请记录保存在数据库。
 # 组队展示板显示参数。
 display:
 # 展示板中组队消息内容的最大字符数，超过后截断并追加 ...。
   max_content_length: 50
-# 展示板 embed 颜色，使用 Discord 十进制颜色整数。
+# 展示板左侧强调色和管理面板 embed 颜色，使用 Discord 十进制颜色整数。
   embed_color: 10039500
 # 配置字段；当前后台 refresh_displays loop 在代码里固定为每 2 分钟运行，初始化会读取该值但未用于 loop 参数。
   refresh_interval_minutes: 3
 # 组队信息在展示板的保留分钟数；同房间重新发布会重新计时，到期后在下一次刷新移除。
 # 只控制展示，不结束邀请或禁用满员按钮；邀请记录仍按生命周期保留。
   invitation_expire_minutes: 5
-# 展示板格式化用 emoji 映射；消息模板在 bot/locales/zh_CN/teamup_display.yaml。
+# 以下 emoji 映射仅为旧版本兼容保留，当前不读取。消息模板在 bot/locales/zh_CN/teamup_display.yaml。
 emojis:
 # 展示组队内容行使用的 emoji。
   search: 🔍

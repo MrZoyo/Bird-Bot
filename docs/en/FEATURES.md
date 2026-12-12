@@ -65,7 +65,13 @@ Config: `bot/config/teamup_display.yaml`
 
 TeamupDisplayCog maintains one or more live boards for active team-up invitations. Boards group entries by the game types stored in SQLite, use direct room links, and refresh every two minutes.
 
-Each room has at most one active invitation. Boards show invitations published within the last five minutes, controlled by `display.invitation_expire_minutes`. Republishing in the same room restarts that window; expired entries disappear on the next refresh without ending the invitation or disabling its full buttons. Both full buttons use the same persistent lifecycle. Full, replacement, or room deletion ends the invitation and removes its buttons. Completed, successfully synchronized history is retained for 14 days. The background refresh interval remains fixed at two minutes; `display.refresh_interval_minutes` is a compatibility field. Busy boards retain complete entries within the message limit and report how many entries were omitted.
+Each room has at most one active invitation. Boards show invitations published within the last five minutes, controlled by `display.invitation_expire_minutes`. Republishing in the same room restarts that window; expired entries disappear on the next refresh without ending the invitation or disabling its full buttons. Both full buttons use the same persistent lifecycle. Full, replacement, or room deletion ends the invitation and removes its buttons. Completed, successfully synchronized history is retained for 14 days. The background refresh interval remains fixed at two minutes; `display.refresh_interval_minutes` is a compatibility field.
+
+Each game lists newest teams first. Entries include the original request, current room occupancy, author and relative time. Join buttons link directly to voice channels without creating invites. Empty boards and voice prompts link to `invitation.default_create_room_channel_id`.
+
+Each Components V2 message fits up to 10 complete teams. Text and component budgets can cause earlier page breaks. The original board link stays in place. Additional messages are tracked in `teamup_display_pages`, reused in order across restarts, and removed when no longer needed. Discord cannot convert V2 messages back to embeds. Plan for a replacement board before reverting to an older renderer.
+
+Invitations, prompts and boards use Discord-hosted stickers available in the current guild matching the names in `resources/images/teamup/manifest.json`. New invitations pick randomly. Board art stays stable for the latest invitation or, when empty, the UTC day. Missing art falls back to the author avatar, then the bot avatar, then no thumbnail.
 
 Boards apply the invitation text filter when rendering each entry, including historical records. Creating or refreshing a board disables all mention notifications, including retained `<@!ID>` mentions.
 

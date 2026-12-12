@@ -30,6 +30,16 @@ class TeamupDisplayManager(BaseDatabaseManager):
                 )
             ''')
 
+            # Keep the original board ID stable. Snowflake order gives the display
+            # order of overflow messages even when a middle page was removed.
+            await db.execute('''
+                CREATE TABLE IF NOT EXISTS teamup_display_pages (
+                    channel_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    PRIMARY KEY (channel_id, message_id)
+                )
+            ''')
+
             # Game type and channel association table
             await db.execute('''
                 CREATE TABLE IF NOT EXISTS teamup_game_types (
@@ -88,6 +98,26 @@ class TeamupDisplayManager(BaseDatabaseManager):
                 logging.error(f"Failed to remove display board: {e}")
                 return False
     
+    async def get_extra_pages(self, channel_id: int) -> list[int]:
+        async with connect_database(self.db_path) as db:
+            async with db.execute(
+                'SELECT message_id FROM teamup_display_pages WHERE channel_id=? ORDER BY message_id',
+                (channel_id,),
+            ) as cursor:
+                return [row[0] for row in await cursor.fetchall()]
+
+    async def save_extra_page(self, channel_id: int, message_id: int) -> None:
+        async with connect_database(self.db_path) as db:
+            await db.execute('INSERT INTO teamup_display_pages(channel_id, message_id) VALUES (?, ?)',
+                             (channel_id, message_id))
+            await db.commit()
+
+    async def remove_extra_page(self, channel_id: int, message_id: int) -> None:
+        async with connect_database(self.db_path) as db:
+            await db.execute('DELETE FROM teamup_display_pages WHERE channel_id=? AND message_id=?',
+                             (channel_id, message_id))
+            await db.commit()
+
     async def add_game_type(self, channel_id: int, game_type: str) -> bool:
         """Add game type configuration"""
         async with connect_database(self.db_path) as db:

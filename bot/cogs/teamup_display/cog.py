@@ -1,20 +1,21 @@
 import logging
 import asyncio
 from datetime import datetime, timezone
-from typing import Dict
 
 import discord
 from discord import app_commands
 from discord.app_commands import locale_str
 from discord.ext import commands, tasks
 
+from bot.cogs.teamup_art import teamup_thumbnail
 from bot.utils import config, fmt_channel
+from bot.utils.components_v2 import clear_legacy_message_payload
 from bot.utils.channel_validator import check_channel_validity
 from bot.utils.i18n import t
 from bot.utils.mentions import strip_discord_mentions
 from bot.utils.task_helpers import wait_until_ready_or_stop
 from bot.utils.teamup_display_manager import TeamupDisplayManager
-from .rendering import fit_sections, text_length
+from .rendering import Entry, build_pages
 
 
 class TeamupDisplayCog(commands.Cog):
@@ -34,7 +35,7 @@ class TeamupDisplayCog(commands.Cog):
         self.embed_color = self.display_config['embed_color']
         self.refresh_interval = self.display_config['refresh_interval_minutes']
         self.invitation_expire_minutes = max(1, int(self.display_config.get('invitation_expire_minutes', 5)))
-        self.emojis = conf['emojis']
+        self.create_channel_id = config.get_config('invitation', silent=True).get('default_create_room_channel_id')
 
     async def cog_load(self):
         await self.db_manager.init_tables()
@@ -80,151 +81,107 @@ class TeamupDisplayCog(commands.Cog):
         except Exception:
             return t('teamup_display.messages.time_just_now')
     
-    async def create_display_embed(self) -> discord.Embed:
-        """Create display board embed"""
-        embed = discord.Embed(
-            title=t('teamup_display.messages.display_title'),
-            color=self.embed_color
+    def _entry(self, invitation, game: str) -> Entry | None:
+        channel = self.bot.get_channel(invitation['voice_channel_id'])
+        if not channel:
+            # Cache misses never change the underlying invitation lifecycle.
+            return None
+        user = channel.guild.get_member(invitation['user_id']) or self.bot.get_user(invitation['user_id'])
+        name = strip_discord_mentions(user.display_name) if user else ''
+        name = ' '.join(name.split())[:64] or t('teamup_display.messages.unknown_user')
+        content = ' '.join(strip_discord_mentions(invitation['message_content']).split())
+        content = content or t('invitation.default_invite_embed_title')
+        limit = max(4, min(self.max_content_length, 256))
+        if len(content) > limit:
+            content = content[:limit-3] + '...'
+        text = t(
+            'teamup_display.messages.entry', content=discord.utils.escape_markdown(content),
+            name=discord.utils.escape_markdown(name), count=len(channel.members),
+            time=self.format_time_ago(invitation['created_at']),
         )
-        
-        # Display expiry never deletes records or disables their full buttons.
-        invitations = await self.db_manager.get_active_invitations(self.invitation_expire_minutes)
-        
-        if not invitations:
-            embed.description = t('teamup_display.messages.no_teamup_message')
-        else:
-            # Get game type configurations
-            game_types = await self.db_manager.get_all_game_types()
-            
-            # Group invitations by game type
-            grouped_invitations = {}
-            general_invitations = []
-            
-            for invitation in invitations:
-                game_type = invitation.get('game_type')
-                if game_type and game_type in game_types.values():
-                    if game_type not in grouped_invitations:
-                        grouped_invitations[game_type] = []
-                    grouped_invitations[game_type].append(invitation)
-                else:
-                    general_invitations.append(invitation)
-            
-            # Build embed content
-            sections = []
-            
-            # Display game types in configured order
-            for channel_id, game_type in game_types.items():
-                if game_type in grouped_invitations:
-                    # Get valid invitation lines first
-                    valid_lines = []
-                    for invitation in grouped_invitations[game_type]:
-                        line = await self.format_invitation_line(invitation)
-                        if line:  # Only add non-empty lines
-                            valid_lines.append(line)
-                    
-                    # Only add section title if there are valid lines
-                    if valid_lines:
-                        sections.append((game_type, valid_lines))
-            
-            # Add general teamup section
-            if general_invitations:
-                # Get valid invitation lines first
-                valid_general_lines = []
-                for invitation in general_invitations:
-                    line = await self.format_invitation_line(invitation)
-                    if line:  # Only add non-empty lines
-                        valid_general_lines.append(line)
-                
-                # Only add section title if there are valid lines
-                if valid_general_lines:
-                    sections.append((t('teamup_display.messages.general_teamup_title'), valid_general_lines))
-            
-            if sections:
-                budget = min(4096, 6000 - text_length(embed.title or '')
-                             - text_length(t('teamup_display.messages.footer_text')))
-                embed.description = fit_sections(sections, budget)
-            else:
-                embed.description = t('teamup_display.messages.no_teamup_message')
-        
-        # Add footer with bot avatar
-        if self.bot.user.avatar:
-            embed.set_footer(text=t('teamup_display.messages.footer_text'), icon_url=self.bot.user.avatar.url)
-        else:
-            embed.set_footer(text=t('teamup_display.messages.footer_text'))
-        
-        return embed
-    
-    async def format_invitation_line(self, invitation: Dict) -> str:
-        """Format single invitation information line"""
-        # Also sanitize historical rows written before publication was filtered.
-        content = strip_discord_mentions(invitation['message_content'])
-        
-        # Truncate message content
-        if len(content) > self.max_content_length:
-            content = content[:self.max_content_length-3] + "..."
-        
-        # Get voice channel
-        voice_channel = self.bot.get_channel(invitation['voice_channel_id'])
-        if not voice_channel:
-            # The lifecycle verifies deletion through Discord before ending it.
-            return ""
+        return Entry(game, text, f"https://discord.com/channels/{channel.guild.id}/{channel.id}")
 
-        # Get user
-        user = self.bot.get_user(invitation['user_id'])
-        username = user.display_name if user else t('teamup_display.messages.unknown_user')
-        
-        # Format time
-        time_ago = self.format_time_ago(invitation['created_at'])
-        
-        # Create channel link
-        guild_id = voice_channel.guild.id
-        channel_link = f"https://discord.com/channels/{guild_id}/{invitation['voice_channel_id']}"
-        
-        # Format invitation lines using config templates
-        line1 = t('teamup_display.messages.invitation_format.line1').format(
-            search_emoji=self.emojis['search'],
-            content=content
-        )
-        line2 = t('teamup_display.messages.invitation_format.line2').format(
-            players_emoji=self.emojis['players'],
-            room_count_prefix=t('teamup_display.messages.room_count_prefix'),
-            player_count=len(voice_channel.members),
-            players_suffix=t('teamup_display.messages.players_suffix'),
-            time_emoji=self.emojis['time'],
-            time_ago=time_ago
-        )
-        line3 = t('teamup_display.messages.invitation_format.line3').format(
-            link_emoji=self.emojis['link'],
-            channel_link=channel_link
-        )
-        
-        return f"{line1}\n{line2}\n{line3}"
-    
-    async def update_display_board(self, channel_id: int, message_id: int):
-        """Update specified display board"""
+    async def create_display_pages(self) -> list[discord.ui.LayoutView]:
+        invitations = await self.db_manager.get_active_invitations(self.invitation_expire_minutes)
+        game_types = await self.db_manager.get_all_game_types()
+        # Multiple source channels can share a game. Preserve the configured order,
+        # and newest-first DB order inside each game, without duplicating entries.
+        groups = {game: [] for game in game_types.values()}
+        general = t('teamup_display.messages.general_teamup_title')
+        groups.setdefault(general, [])
+        for invitation in invitations:
+            game = invitation.get('game_type')
+            if not game or game not in groups:
+                game = general
+            entry = self._entry(invitation, game[:128])
+            if entry:
+                groups[game].append(entry)
+        entries = [entry for group in groups.values() for entry in group]
+        guild = self.bot.get_guild(self.main_config['guild_id'])
+        create_url = None
+        if not entries and guild and self.create_channel_id:
+            create_url = f"https://discord.com/channels/{guild.id}/{self.create_channel_id}"
+        # The same set of invitations should not flicker on periodic refreshes.
+        key = invitations[0]['id'] if invitations else datetime.now(timezone.utc).date()
+        thumbnail = teamup_thumbnail(self.bot, guild=guild, key=key)
+        return build_pages(entries, color=self.embed_color, thumbnail=thumbnail, create_url=create_url)
+
+    async def _send_page(self, channel, view, *, primary=False):
+        message = await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
         try:
-            channel = self.bot.get_channel(channel_id)
-            if not channel:
-                logging.warning("Display board channel not found: %s", fmt_channel(channel_id))
-                return False
-            
+            if primary:
+                if not await self.db_manager.save_display_board(channel.id, message.id):
+                    raise RuntimeError('Could not register team-up board')
+            else:
+                await self.db_manager.save_extra_page(channel.id, message.id)
+        except Exception:
+            # Only undo the newly sent page, never a pre-existing message.
+            await message.delete()
+            raise
+
+    async def _sync_pages(self, channel, message_id, pages):
+        extra_ids = await self.db_manager.get_extra_pages(channel.id)
+        # Reuse surviving messages in chronological order. A deleted middle page
+        # shifts later content forward, so only the tail ever needs appending.
+        index = 0
+        missing_primary = False
+        for mid in ([message_id] if message_id else []) + extra_ids:
             try:
-                message = await channel.fetch_message(message_id)
-                embed = await self.create_display_embed()
-                await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-                return True
-            except discord.NotFound:
-                logging.warning("Display board message %s not found in %s", message_id, fmt_channel(channel))
-                # Clean up invalid records in database
-                await self.db_manager.remove_display_board(channel_id)
-                return True
-            except discord.Forbidden:
-                logging.warning("No permission to edit display board message %s in %s", message_id, fmt_channel(channel))
-            
-        except Exception as e:
-            logging.error(f"Failed to update display board: {e}")
-        return False
-    
+                message = await channel.fetch_message(mid)
+                if message.author.id != self.bot.user.id:
+                    logging.warning("Unexpected board author in %s, skipping message %s", fmt_channel(channel), mid)
+                    return False
+                if not missing_primary and index < len(pages):
+                    await message.edit(**clear_legacy_message_payload(), view=pages[index],
+                                       allowed_mentions=discord.AllowedMentions.none())
+                    index += 1
+                    continue
+                await message.delete()
+            except discord.NotFound as exc:
+                if exc.code != 10008:
+                    raise
+                if mid == message_id:
+                    missing_primary = True
+                    continue
+            await self.db_manager.remove_extra_page(channel.id, mid)
+        if missing_primary:
+            return await self.db_manager.remove_display_board(channel.id)
+        for view in pages[index:]:
+            await self._send_page(channel, view, primary=not message_id and index == 0)
+            index += 1
+        return True
+
+    async def update_display_board(self, channel_id: int, message_id: int):
+        channel = self.bot.get_channel(channel_id)
+        if not channel:
+            logging.warning("Display board channel not found: %s", fmt_channel(channel_id))
+            return False
+        try:
+            return await self._sync_pages(channel, message_id, await self.create_display_pages())
+        except Exception:
+            logging.exception("Failed to refresh team-up board %s in %s", message_id, fmt_channel(channel))
+            return False
+
     async def refresh_all_boards(self):
         # Serialize renders, so a slower old render cannot overwrite a newer one.
         async with self._refresh_lock:
@@ -260,15 +217,14 @@ class TeamupDisplayCog(commands.Cog):
                 await interaction.followup.send(t('teamup_display.messages.permission_error'), ephemeral=True)
                 return
             
-            # Create display board embed
-            embed = await self.create_display_embed()
-            
-            # Send message
-            message = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-            
-            # Save to database
-            success = await self.db_manager.save_display_board(channel.id, message.id)
-            
+            async with self._refresh_lock:
+                existing = await self.db_manager.get_display_board(channel.id)
+                pages = await self.create_display_pages()
+                success = await self._sync_pages(channel, existing[0] if existing else None, pages)
+                if existing and success and not await self.db_manager.get_display_board(channel.id):
+                    # An explicitly requested reinitialization may replace a deleted primary.
+                    success = await self._sync_pages(channel, None, pages)
+
             if success:
                 await interaction.followup.send(
                     f"{t('teamup_display.messages.init_success')}\n"

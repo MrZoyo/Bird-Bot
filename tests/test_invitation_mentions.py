@@ -191,30 +191,32 @@ def test_full_update_cleans_historical_mentions_without_notifying_anyone(panel, 
 def test_historical_board_content_is_sanitized_and_create_and_refresh_disable_mentions(monkeypatch):
     async def scenario():
         monkeypatch.setattr(display_module, 'check_channel_validity', AsyncMock(return_value=True))
-        board_message = SimpleNamespace(id=101, edit=AsyncMock())
+        board_message = SimpleNamespace(id=101, author=SimpleNamespace(id=99), edit=AsyncMock())
         text_channel = SimpleNamespace(
             id=20, name='Teamup', mention='<#20>',
             fetch_message=AsyncMock(return_value=board_message),
             send=AsyncMock(return_value=board_message),
             permissions_for=lambda _: SimpleNamespace(send_messages=True),
         )
-        room = SimpleNamespace(id=10, guild=SimpleNamespace(id=30), members=[1, 2])
+        room = SimpleNamespace(id=10, guild=SimpleNamespace(id=30, get_member=lambda _: None), members=[1, 2])
         historical_row = {
-            'message_content': f'缺1 {INJECTED_MENTIONS}', 'voice_channel_id': 10,
+            'id': 42, 'message_content': f'缺1 {INJECTED_MENTIONS}', 'voice_channel_id': 10,
             'user_id': 1, 'created_at': '2026-10-12 10:00:00',
         }
         cog = object.__new__(TeamupDisplayCog)
         cog.bot = SimpleNamespace(
-            user=SimpleNamespace(avatar=None), get_user=lambda _: None,
+            user=board_message.author, get_user=lambda _: None, get_guild=lambda _: room.guild,
             get_channel=lambda cid: room if cid == 10 else text_channel,
         )
         cog.db_manager = SimpleNamespace(
             get_active_invitations=AsyncMock(return_value=[historical_row]),
             get_all_game_types=AsyncMock(return_value={}),
             save_display_board=AsyncMock(return_value=True),
+            get_display_board=AsyncMock(return_value=None), get_extra_pages=AsyncMock(return_value=[]),
         )
         cog.invitation_expire_minutes, cog.max_content_length, cog.embed_color = 5, 256, 10039500
-        cog.emojis = dict(search='search', players='players', time='time', link='link')
+        cog.main_config = {'guild_id': 30}
+        cog._refresh_lock = asyncio.Lock()
         interaction = SimpleNamespace(
             guild=SimpleNamespace(me=object()), response=SimpleNamespace(defer=AsyncMock()),
             followup=SimpleNamespace(send=AsyncMock()),
@@ -224,11 +226,13 @@ def test_historical_board_content_is_sanitized_and_create_and_refresh_disable_me
         for send in [text_channel.send, board_message.edit]:
             send.assert_awaited_once()
             payload = send.await_args.kwargs
-            text = payload['embed'].description
+            text = panel_text(payload['view'])
             for token in BLOCKED_MENTIONS.split():
                 assert token not in text
             assert '缺1' in text and '<@!333>' in text
-            assert 'https://discord.com/channels/30/10' in text
+            assert [b.url for b in payload['view'].walk_children() if isinstance(b, discord.ui.Button)] == [
+                'https://discord.com/channels/30/10',
+            ]
             assert payload['allowed_mentions'].to_dict() == {'parse': []}
         # Old rows are safely rendered without mutating stored history.
         assert historical_row['message_content'] == f'缺1 {INJECTED_MENTIONS}'
