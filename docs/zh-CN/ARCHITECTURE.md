@@ -5,7 +5,7 @@
   <a href="../en/ARCHITECTURE.md"><img src="https://img.shields.io/badge/READ_IN-ENGLISH-5865F2?style=for-the-badge&amp;logo=googletranslate&amp;logoColor=white" alt="Read in English"></a>
 </p>
 
-最后检查：2026-08-16
+最后检查：2026-12-12
 
 本文说明 Bird Bot 的运行边界和共享模块。项目开发指南 `CLAUDE.md` 是开发、迁移、日志和测试规则的权威来源。
 
@@ -89,6 +89,8 @@ ID、路径、颜色、时间格式、数值限制和功能元数据放在配置
 | `ban_db.py` | 临时封禁生命周期、管理历史和现役任务恢复 |
 | `check_status_db.py` | 聚合语音活动样本 |
 | `giveaway_db.py` | 抽奖、参与者、要求和中奖者 |
+| `gradient_db.py` | 月卡到期时间、待清理身份组，以及月卡、余额和积分流水的事务写入 |
+| `invitation_db.py` | 每个语音房的活跃组队邀请、历史和消息同步状态 |
 | `invite_guard_db.py` | 邀请链接、归因锁、加入/离开总数和排行榜计数 |
 | `invite_monthly_db.py` | 月榜逐笔计数、一次性初始计数、已结算名单和私信状态 |
 | `privateroom_db.py` | 房间所有权、到期时间、保存设置、封禁和商店面板 |
@@ -96,7 +98,7 @@ ID、路径、颜色、时间格式、数值限制和功能元数据放在配置
 | `shop_db.py` | 余额、交易、签到、补签额度和面板记录 |
 | `tickets_db.py` | 工单类型、配置、thread 状态、成员、管理员和统计 |
 | `voice_channel_db.py` | 入口频道规则、临时房间和控制面板状态 |
-| `teamup_display_manager.py` | 展示板、游戏类型映射和现役组队条目 |
+| `teamup_display_manager.py` | 展示板首页和附页、游戏类型映射、近期活跃邀请的只读查询 |
 
 迁移或直接维护部署数据库前必须备份。加密和密钥处理流程见[中文隐私说明](PRIVACY.md)。
 
@@ -109,6 +111,10 @@ Bird Bot 同时使用 embed 和 Discord Components v2。持久化面板会把频
 默认 `/achievements` 响应使用 Components v2 布局，以原生分割线区分分类，并在右上角显示大头像。头像依次降级为被查询用户的自定义头像、Bot 的自定义头像、用户的 Discord 默认头像。
 
 组队邀请的满员状态只有一个共享格式化入口：`bot.cogs.create_invitation.full_message.update_invitation_message_to_full()`。邀请面板和语音房面板都调用它，使 embed 和 Components v2 消息最终呈现为相同的红色、无按钮状态。
+
+`bot.cogs.teamup_display.rendering` 按完整队伍分页。初始化和刷新共用一把锁，渲染时复用原消息，再按消息 ID 顺序补齐或回收附页。`bot.cogs.teamup_art` 按本服可用贴纸选图，提醒和组队邀请共用头像回退逻辑。
+
+`PrivateRoomCog` 管理商店面板和到期任务。`GradientService` 与私人房结账按用户串行。首次发放前先记录待清理的身份组，Discord 调用期间不持有 SQLite 写事务。发放成功后，在同一事务内核对旧期限、扣减余额并写入新期限及流水。未付款的发放由到期任务重试清理。
 
 ## 共享工具
 
@@ -142,6 +148,7 @@ Bird Bot 同时使用 embed 和 Discord Components v2。持久化面板会把频
 - 清理临时语音房并恢复面板；
 - 完成抽奖并恢复持久化视图；
 - 处理私人房到期；
+- 每分钟检查月卡到期和未完成的身份组回收；
 - 恢复临时封禁并按计划解封；
 - InviteGuard 清理、邀请链接同步、批量归因、排行榜刷新和按配置时区执行的月度奖励结算；
 - 签到面板刷新和每日切换。

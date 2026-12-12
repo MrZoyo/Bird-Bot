@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/en/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.0.13-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Current release: Bird Bot v2.0.13">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.1.0-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Current release: Bird Bot v2.1.0">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -54,10 +54,10 @@
 
 | Area | What Bird Bot provides |
 | --- | --- |
-| Voice rooms and team-up | Temporary voice rooms, room control panels, guarded keyword-triggered invitations, contextual room prompts, and a live team-up board |
+| Voice rooms and team-up | Temporary rooms, room controls, team-up invitations and voice prompts with stickers, and a live board grouped by game with automatic pagination |
 | Community onboarding | Welcome images, welcome-channel messages, and configurable welcome DMs |
 | Achievements and roles | Message, reaction, voice-time, and check-in achievements in a Components v2 progress page; rankings; role pickup panels; user signatures |
-| Economy and private rooms | Daily check-in, makeup check-in, balances, transaction history, private-room purchase, renewal, and expiry |
+| Points shop | Daily and makeup check-ins, balances, transaction history, and separate controls for room sales and gradient name passes |
 | Tickets | Thread-based tickets, per-type administrators, persistent controls, status tracking, and statistics |
 | Moderation | Permanent bans, temporary bans, timeouts, @everyone spam defense, notification channels, and restart-safe temporary-ban recovery |
 | Invite management | Expired-invite cleanup, invite attribution, pooled batch settlement, leaderboards, and configurable point rewards |
@@ -69,6 +69,10 @@ Persistent Discord panels recover after a restart where the corresponding featur
 For command-by-command behavior and feature-specific gotchas, see the [feature reference](docs/en/FEATURES.md). The runtime boundaries and shared helpers are described in [ARCHITECTURE.md](docs/en/ARCHITECTURE.md).
 
 ## Preview
+
+One [gradient name pass](docs/en/FEATURES.md#privateroomcog) unlocks Glacier, Sunset and Nebula. Switch among all three at no extra cost.
+
+![Glacier, Sunset and Nebula gradient name colors](resources/images/shop/gradient-roles.png)
 
 | Team-up panel | Achievement panel | Ranking panel |
 | --- | --- | --- |
@@ -157,7 +161,7 @@ At startup, Bird Bot loads enabled cogs, restores supported persistent views and
 | `backup` | Database backups | None |
 | `tickets` | Thread-based tickets | `tickets.yaml` |
 | `shop` | Check-in and point economy | `shop.yaml` |
-| `privateroom` | Private-room purchase and renewal | `privateroom.yaml`, `role.yaml` |
+| `privateroom` | Points shop, private rooms and gradient name passes | `privateroom.yaml`, `role.yaml` |
 | `ban` | Ban, temporary ban, and timeout tools | `ban.yaml` |
 | `teamup_display` | Team-up display board | `teamup_display.yaml` |
 
@@ -178,7 +182,7 @@ After the bot is online, initialize only the features you enabled:
 | Team-up board | `/teamup_init`, `/teamup_type_add`, `/teamup_type_list` |
 | Tickets | `/tickets_init`, `/tickets_add_type`, `/tickets_admin_list` |
 | Check-in economy | `/create_checkin_embed` |
-| Private rooms | `/privateroom_setup`, `/privateroom_init` |
+| Points shop | Run `/privateroom_init` for room sales, then publish with `/privateroom_setup <channel>`. Skip the first step for passes only. |
 | Role and signature panels | `/create_role_pickup`, `/create_starsign_pickup`, `/create_mbti_pickup`, `/create_gender_pickup`, `/create_signature_pickup` |
 | Invite leaderboard | `/invite_create_embed`, `/invite_sync` |
 | Welcome flow | `/testwelcome` |
@@ -230,7 +234,13 @@ Before upgrading:
 
 Database schema migrations run during startup where required. Never use `git reset --hard` or another force-overwriting update on a production checkout with server-specific locale or image changes.
 
-Version 2.0.13 adds optional gradient name passes to the points shop. Room sales stay enabled by default. See [shop settings](docs/en/FEATURES.md#privateroomcog) and the [deployment guide](docs/DEPLOYMENT.md).
+### Upgrading from 2.0.12 to 2.1.0
+
+- **Room sales** remain enabled by default. Follow the [shop setup guide](docs/en/FEATURES.md#privateroomcog) to configure three gradient roles before enabling passes. Existing panels update in place. Never use `/privateroom_reset` to refresh them.
+- The [new team-up board](docs/en/FEATURES.md#teamupdisplaycog) converts the original message to Components V2 and adds pages as needed. Its link stays the same, but Discord cannot switch that message back to an embed. Review the [deployment and rollback guide](docs/DEPLOYMENT.md) first.
+- **Before upgrading**, back up the database, keys and local customizations. The relevant cogs add `shop_gradient_passes` and `teamup_display_pages` on startup. Replace `/achievement_ranking` with `/rank [date]`.
+
+### Earlier upgrades
 
 Version 2.0.12 ranks equal invite totals by the earliest time reaching that total. Back up the encrypted database before the additive InviteGuard v3 migration; existing monthly settlements remain unchanged. Use the [default minimum-downtime deployment procedure](docs/DEPLOYMENT.md) for production releases.
 
@@ -290,20 +300,21 @@ Each active cog is a package under `bot/cogs/`. Runtime database access goes thr
 Install the test and lint extras:
 
 ```bash
-uv sync --extra test --extra lint --python 3.12.3
+uv sync --frozen --extra test --extra lint --python 3.12.3
 ```
 
-Run the local verification suite:
+Run these checks locally.
 
 ```bash
-uv run pytest -q
-uv run ruff check bot tests tools
-uv run python -m compileall bot tests tools
-uv run python -X utf8 tools/check_locales.py
 uv lock --check
+uv pip check --python .venv
+uv run --no-sync python -m ruff check bot tests tools
+uv run --no-sync python -m compileall -q bot tests tools
+uv run --no-sync python -X utf8 tools/check_locales.py
+uv run --no-sync python -m pytest -q
 ```
 
-The automated suite uses temporary databases and fake Discord interactions. Use a staging guild for behavior that depends on Discord itself, including permissions, command synchronization, persistent views after restart, rate limits, DMs, and client rendering.
+The [CI workflow](.github/workflows/ci.yml) runs checks in public repositories on pushes and pull requests to `main` or on manual dispatch. The automated suite uses temporary databases and fake Discord interactions. Use a staging guild for behavior that depends on Discord itself, including permissions, command synchronization, persistent views after restart, rate limits, DMs, and client rendering.
 
 Before contributing, read [CLAUDE.md](CLAUDE.md). It defines the current architecture, logging format, migration rules, testing commands, and safety requirements. Keep active docs and tests aligned with `bot/main.py::COG_SPECS`; NotebookCog, RatingCog, and the old channel-based TicketsCog are retired.
 

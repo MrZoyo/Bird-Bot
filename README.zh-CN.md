@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/zh-CN/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.0.13-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="当前版本：Bird Bot v2.0.13">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.1.0-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="当前版本：Bird Bot v2.1.0">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -52,10 +52,10 @@
 
 | 领域 | Bird Bot 提供的功能 |
 | --- | --- |
-| 语音房与组队 | 临时语音房、房间控制面板、带误识别防护的关键词组队邀请、情境化房间提示和实时组队展示板 |
+| 语音房与组队 | 临时语音房、房间控制面板、带贴纸的组队邀请和创房提醒、按游戏分组并自动分页的实时组队板 |
 | 社区欢迎 | 欢迎图片、欢迎频道消息和可配置的欢迎私信 |
 | 成就与身份组 | Components v2 成就进度页；消息、反应、语音时长和签到成就；排行榜；身份组领取面板；个性签名 |
-| 积分与私人房 | 每日签到、补签、余额、交易记录、私人房购买、续费和到期处理 |
+| 积分商店 | 每日签到、补签、余额和交易记录。可独立开启私人房间与渐变昵称月卡 |
 | 工单 | 基于 thread 的工单、按类型分配管理员、持久化控件、状态跟踪和统计 |
 | 管理 | 永久封禁、临时封禁、禁言、`@everyone` 垃圾消息防护、通知频道和重启后恢复临时封禁 |
 | 邀请管理 | 过期邀请清理、邀请归因、批量池化结算、排行榜和可配置积分奖励 |
@@ -67,6 +67,10 @@
 按命令查看具体行为和注意事项，请阅读[功能参考](docs/zh-CN/FEATURES.md)。运行时边界和共享模块见[架构说明](docs/zh-CN/ARCHITECTURE.md)。
 
 ## 预览
+
+[渐变昵称月卡](docs/zh-CN/FEATURES.md#privateroomcog)提供冰川、落日和星云三种配色。一张月卡可免费切换三色。
+
+![冰川、落日、星云三种渐变昵称配色](resources/images/shop/gradient-roles.png)
 
 | 组队面板 | 成就面板 | 排行榜面板 |
 | --- | --- | --- |
@@ -155,7 +159,7 @@ Bird Bot 启动时会加载已启用的 cog，恢复支持的持久化视图和�
 | `backup` | 数据库备份 | 无 |
 | `tickets` | 基于 thread 的工单 | `tickets.yaml` |
 | `shop` | 签到与积分经济 | `shop.yaml` |
-| `privateroom` | 私人房购买与续费 | `privateroom.yaml`、`role.yaml` |
+| `privateroom` | 积分商店、私人房间与渐变昵称月卡 | `privateroom.yaml`、`role.yaml` |
 | `ban` | 封禁、临时封禁和禁言 | `ban.yaml` |
 | `teamup_display` | 组队展示板 | `teamup_display.yaml` |
 
@@ -176,7 +180,7 @@ Bot 上线后，只初始化已启用的功能：
 | 组队展示板 | `/teamup_init`、`/teamup_type_add`、`/teamup_type_list` |
 | 工单 | `/tickets_init`、`/tickets_add_type`、`/tickets_admin_list` |
 | 签到经济 | `/create_checkin_embed` |
-| 私人房 | `/privateroom_setup`、`/privateroom_init` |
+| 积分商店 | 出售房间时先运行 `/privateroom_init`，再用 `/privateroom_setup <channel>` 发布面板。只卖月卡时跳过第一步 |
 | 身份组与签名面板 | `/create_role_pickup`、`/create_starsign_pickup`、`/create_mbti_pickup`、`/create_gender_pickup`、`/create_signature_pickup` |
 | 邀请排行榜 | `/invite_create_embed`、`/invite_sync` |
 | 欢迎流程 | `/testwelcome` |
@@ -228,7 +232,13 @@ uv sync --frozen --python 3.12.3
 
 需要时，数据库 schema 迁移会在启动阶段执行。生产 checkout 包含服务器专用 locale 或图片修改时，切勿使用 `git reset --hard` 或其他强制覆盖式更新。
 
-2.0.13 新增渐变昵称月卡。每个服务器可分别开启房间和月卡销售，默认只卖房间。详见[商店配置](docs/zh-CN/FEATURES.md#privateroomcog)和[部署流程](docs/DEPLOYMENT.md)。
+### 从 2.0.12 升级到 2.1.0
+
+- **商店**默认只卖房间。按[积分商店说明](docs/zh-CN/FEATURES.md#privateroomcog)配置三个渐变身份组后，再开启月卡。已有面板会自动更新，切勿用 `/privateroom_reset` 刷新。
+- **组队板**会在原消息中转为 Components V2，保留链接并自动分页。Discord 无法把该消息转回 Embed，请先阅读[部署与回退说明](docs/DEPLOYMENT.md)。[组队板配置](docs/zh-CN/FEATURES.md#teamupdisplaycog)包含贴纸回退和空板入口。
+- **升级前**先备份数据库、密钥和本地定制。相关模块启动时会新增 `shop_gradient_passes` 和 `teamup_display_pages` 两张表。原 `/achievement_ranking` 用户请改用 `/rank [date]`。
+
+### 早期版本升级记录
 
 2.0.12 修正邀请总榜和月榜同分排序：更早达到当前邀请数的人优先。升级前备份加密数据库，启动时自动应用 InviteGuard v3 新增列迁移；已结算月榜不重算。生产发布默认遵循[最小停机部署流程](docs/DEPLOYMENT.md)。
 
@@ -288,20 +298,21 @@ uv run python tools/seed_db.py
 安装测试和 lint 依赖：
 
 ```bash
-uv sync --extra test --extra lint --python 3.12.3
+uv sync --frozen --extra test --extra lint --python 3.12.3
 ```
 
-运行本地检查：
+按以下顺序运行本地检查。
 
 ```bash
-uv run pytest -q
-uv run ruff check bot tests tools
-uv run python -m compileall bot tests tools
-uv run python -X utf8 tools/check_locales.py
 uv lock --check
+uv pip check --python .venv
+uv run --no-sync python -m ruff check bot tests tools
+uv run --no-sync python -m compileall -q bot tests tools
+uv run --no-sync python -X utf8 tools/check_locales.py
+uv run --no-sync python -m pytest -q
 ```
 
-自动化测试使用临时数据库和模拟 Discord 交互。权限、命令同步、重启后的持久化视图、rate limit、私信和客户端渲染仍需在测试服务器验证。
+公开仓库的 [CI 工作流](.github/workflows/ci.yml) 在推送到 `main`、向 `main` 发起拉取请求或手动触发时运行。自动化测试使用临时数据库和模拟 Discord 交互。权限、命令同步、重启后的持久化视图、rate limit、私信和客户端渲染仍需在测试服务器验证。
 
 贡献前请阅读 `CLAUDE.md`。它定义了当前架构、日志格式、迁移规则、测试命令和安全要求。现役文档与测试应始终和 `bot/main.py::COG_SPECS` 一致；NotebookCog、RatingCog 和旧的 channel-based TicketsCog 已停用。
 

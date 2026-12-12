@@ -57,11 +57,14 @@ def build_pages(entries: list[Entry], *, color: int, thumbnail: str | None,
         header = _header(t('teamup_display.messages.no_teamup_message'), 1, 1)
         panel = _panel(header, thumbnail, color)
         panel.add_item(discord.ui.Separator())
-        panel.add_item(discord.ui.TextDisplay(t('teamup_display.messages.empty_body')))
+        body = t('teamup_display.messages.empty_body')
         if create_url:
-            panel.add_item(discord.ui.ActionRow(discord.ui.Button(
+            create = discord.ui.Button(
                 style=discord.ButtonStyle.link, label=t('teamup_display.messages.create_room'), url=create_url,
-            )))
+            )
+            panel.add_item(discord.ui.Section(body, accessory=create))
+        else:
+            panel.add_item(discord.ui.TextDisplay(body))
         return [_finish(panel, footer)]
 
     counts = Counter(entry.game for entry in entries)

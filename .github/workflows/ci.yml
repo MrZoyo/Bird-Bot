@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Python 3.12 checks
+    # Only use a standard hosted runner while this repository is public.
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.17"
+          enable-cache: false
+      - name: Install locked dependencies
+        run: |
+          uv python install 3.12.3
+          uv lock --check
+          uv sync --frozen --extra test --extra lint --python 3.12.3
+          uv pip check --python .venv
+      - name: Check code and translations
+        run: |
+          uv run --no-sync python -m ruff check bot tests tools
+          uv run --no-sync python -m compileall -q bot tests tools
+          uv run --no-sync python -X utf8 tools/check_locales.py
+      - name: Run offline tests
+        run: uv run --no-sync python -m pytest -q

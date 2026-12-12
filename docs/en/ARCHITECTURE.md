@@ -5,7 +5,7 @@
   <a href="../zh-CN/ARCHITECTURE.md"><img src="https://img.shields.io/badge/READ_IN-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-5865F2?style=for-the-badge&amp;logo=googletranslate&amp;logoColor=white" alt="Read in Simplified Chinese"></a>
 </p>
 
-Last reviewed: 2026-08-16
+Last reviewed: 2026-12-12
 
 This document explains the runtime boundaries and shared modules behind Bird Bot. The project guide in [CLAUDE.md](../../CLAUDE.md) remains the canonical source for development, migration, logging, and testing rules.
 
@@ -89,6 +89,8 @@ Feature managers own schema creation and queries. Cross-version schema changes u
 | `ban_db.py` | Temporary-ban lifecycle, moderation history, and active task recovery |
 | `check_status_db.py` | Aggregate voice-activity samples |
 | `giveaway_db.py` | Giveaways, participants, requirements, and winners |
+| `gradient_db.py` | Pass expiry, pending role cleanup and atomic pass, balance and ledger updates |
+| `invitation_db.py` | Per-room active invitations, history and message synchronization state |
 | `invite_guard_db.py` | Invite links, attribution locks, join/leave totals, and leaderboard counts |
 | `invite_monthly_db.py` | Monthly credit ledger, one-time opening balances, frozen winners, and notification state |
 | `privateroom_db.py` | Room ownership, expiry, saved settings, bans, and shop panels |
@@ -96,7 +98,7 @@ Feature managers own schema creation and queries. Cross-version schema changes u
 | `shop_db.py` | Balances, transactions, check-ins, makeup quotas, and panel records |
 | `tickets_db.py` | Ticket types, configuration, thread state, membership, administrators, and statistics |
 | `voice_channel_db.py` | Entry-channel rules, temporary rooms, and control-panel state |
-| `teamup_display_manager.py` | Display boards, game-type mappings, and active team-up entries |
+| `teamup_display_manager.py` | Primary and overflow messages, game mappings and read-only access to recent invitations |
 
 Before a migration or direct maintenance task touches a deployment database, back it up. See [PRIVACY.md](PRIVACY.md) for encryption and key-handling procedures.
 
@@ -109,6 +111,10 @@ Bird Bot uses both embeds and Discord Components v2. Persistent panels store the
 The default `/achievements` response is a Components v2 layout with native category separators and a large avatar thumbnail. Its avatar fallback order is the queried user's custom avatar, the bot's custom avatar, then the user's default Discord avatar.
 
 The full-room state for team-up invitations has one shared formatter: `bot.cogs.create_invitation.full_message.update_invitation_message_to_full()`. Both the invitation panel and voice-room panel call it so embeds and Components v2 messages converge on the same red, button-free final state.
+
+`bot.cogs.teamup_display.rendering` keeps each team on one page. Initialization and refresh share a lock. The board reuses its original message and reconciles extra pages in message ID order. Invitations, prompts and boards use `bot.cogs.teamup_art` for sticker selection and avatar fallback.
+
+`PrivateRoomCog` manages the shop panel and expiry tasks. Room checkout and `GradientService` share a per-user lock. Before an initial grant, the service records the roles to clean up. Discord calls run outside SQLite write transactions. After the grant, a single transaction checks the previous expiry, debits the balance, records the new expiry and writes the ledger entry. The expiry task retries cleanup of unpaid grants.
 
 ## Shared utilities
 
@@ -142,6 +148,7 @@ Current recurring work includes:
 - temporary-room cleanup and panel recovery;
 - giveaway completion and persistent-view recovery;
 - private-room expiry processing;
+- once-per-minute checks for expired passes and pending role cleanup;
 - temporary-ban recovery and scheduled unban;
 - InviteGuard cleanup, invite-link sync, batch attribution, leaderboard refresh, and timezone-aware monthly reward settlement;
 - check-in panel refresh and daily rollover.

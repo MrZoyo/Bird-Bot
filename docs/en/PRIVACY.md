@@ -36,9 +36,10 @@ The bot stores Discord snowflake IDs and feature state required to restore
 panels, track progress, and continue scheduled tasks after restart.
 
 - Voice rooms: temporary voice channel IDs, creator user IDs, control-panel message IDs, room type, soundboard state, and timestamps.
-- Team-up display: user IDs, source channel IDs, voice channel IDs, short team-up message content, player count, game type, invitation message IDs, and expiration timestamps.
+- Team-up boards store user IDs, source and voice channel IDs, room names, recruitment text, player counts, game types, invitation message IDs, publication times, invitation states, and channel and message IDs for primary and overflow pages.
 - Achievements: user IDs, message/reaction counts, voice time, monthly counters, active voice sessions, and manual admin operation records.
 - Shop and check-in: user IDs, point balances, transaction records, check-in dates, streaks, makeup check-in state, and check-in panel message IDs.
+- Gradient passes store guild and member IDs, expiry times and the role IDs to remove. The points ledger uses Discord interaction IDs to distinguish checkout requests.
 - Private rooms: owner user IDs, private-room channel/category IDs, start/end dates, status flags, and shop panel message IDs.
 - Tickets: thread IDs, ticket creator IDs, type names, ticket numbers, member IDs added to the ticket, accept/close state, and close reasons.
 - Role and signature features: persistent role panel message IDs, user IDs, user-provided signatures, signature change timestamps, and signature-disable flags.
@@ -132,6 +133,7 @@ key is lost, existing encrypted database and backup files cannot be decrypted.
 ## Retention and Deletion
 
 - Team-up entries leave display boards five minutes after publication by default. Hiding an entry does not delete its invitation record. Completed invitations are cleaned up after 14 days once message synchronization succeeds.
+- Reclaiming a surplus board page removes its message reference. Expired passes are cleared after role removal or confirmed member departure. Failed cleanup remains pending for retry. The points ledger retains payment history.
 - Temporary voice room rows are removed when the managed channel no longer exists.
 - Inactive temporary ban records can be cleaned by the ban database cleanup path; active records are kept until unban handling completes.
 - Logs rotate according to `log_backup_count`.

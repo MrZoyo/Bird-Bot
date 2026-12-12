@@ -7,12 +7,24 @@
 
 This file preserves the release notes that previously lived at the bottom of `README.md`. Entries describe the code at the time of each release; current runtime behavior is documented in [FEATURES.md](FEATURES.md).
 
-## 2.0.13 — 2026-12-12
+## 2.1.0 — 2026-12-12
 
-- Enable room sales and gradient passes independently per deployment. Existing installations retain the room-only shop by default. Panels refresh in place.
-- Add 31-day passes for 600 points or 500 for sponsors, with free color switching, original color restoration, manual renewal and expiry cleanup.
-- Include three scenes, matching icons, a banner and application emoji buttons.
-- Back up the database before startup adds `shop_gradient_passes`. Merge new translations with local copy. No dependency changes.
+### Points shop
+
+- Switch room sales and gradient name passes on or off independently. Existing shops keep selling rooms by default and refresh in place.
+- One 31-day pass unlocks Glacier, Sunset and Nebula. Switch for free, click the active color to restore the previous appearance, or renew manually. The default prices are 600 points and 500 for sponsors. The panel calculates savings from configured prices. Expired roles are removed automatically.
+- Ship three scenes, matching role icons and a shop banner. Color buttons use application emojis and retain text labels if an emoji is unavailable.
+
+### Team-up and rankings
+
+- Members outside voice get a room creation card with a separate prompt for solo players. Invitations, prompts and boards can use 31 archived guild stickers, falling back to avatars or plain text.
+- Group teams by game and fit up to ten per message, starting another page sooner if component or text limits require it. Each team has a direct room link on the right. Empty boards show the configured room creation button there. Marking a team full ends recruitment and leaves the room unlocked if it was open.
+- Retire `/achievement_ranking`. Use `/rank [date]` for all-time, monthly and per-category rankings.
+
+### Upgrade and validation
+
+- No new runtime dependencies from 2.0.12. Back up the database, keys and customizations before merging templates and translations. Startup adds tables for passes and extra board pages. Converting the original board to Components V2 prevents reverting that message to an embed. See the [deployment and rollback guide](../DEPLOYMENT.md).
+- Add [GitHub Actions CI](../../.github/workflows/ci.yml) for lock, dependency, code, locale and offline test checks. Regression coverage includes duplicate charges, expired roles, page growth and cleanup, and restart recovery.
 
 ## 2.0.12 — 2026-11-14
 

@@ -109,11 +109,23 @@ def test_many_categories_and_long_unicode_split_early_without_dropping_teams():
         assert _verify_pages(pages) == [e.url for e in entries]
 
 
-def test_empty_board_has_only_creation_link_and_no_retry_instruction():
-    page, = build_pages([], color=1, thumbnail=None, create_url='https://discord.com/channels/30/50')
+@pytest.mark.parametrize('thumbnail', [None, 'https://example.com/bird.gif'])
+def test_empty_board_has_only_creation_link_and_no_retry_instruction(thumbnail):
+    page, = build_pages([], color=1, thumbnail=thumbnail, create_url='https://discord.com/channels/30/50')
     assert _verify_pages([page]) == ['https://discord.com/channels/30/50']
+    parts = page.to_components()[0]['components']
+    assert not any(part['type'] == 1 for part in parts)
+    body = parts[2]
+    assert body['type'] == 9 and '这会儿还没人发车' in body['components'][0]['content']
+    assert body['accessory']['type'] == 2 and body['accessory']['label'] == '⚡ 创建公共房间'
     text = ''.join(i.content for i in page.walk_children() if isinstance(i, discord.ui.TextDisplay))
     assert '暂无招募' in text and '这会儿还没人发车' in text and '再发一次' not in text
+
+
+def test_empty_board_without_room_creator_keeps_text_without_a_broken_link():
+    page, = build_pages([], color=1, thumbnail=None, create_url=None)
+    assert not any(isinstance(i, discord.ui.Button) for i in page.walk_children())
+    assert '这会儿还没人发车' in page.to_components()[0]['components'][2]['content']
 
 
 def test_real_board_render_hides_old_rows_and_bounds_busy_board(tmp_path):

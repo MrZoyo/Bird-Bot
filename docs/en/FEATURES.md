@@ -5,7 +5,7 @@
   <a href="../zh-CN/FEATURES.md"><img src="https://img.shields.io/badge/READ_IN-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-5865F2?style=for-the-badge&amp;logo=googletranslate&amp;logoColor=white" alt="Read in Simplified Chinese"></a>
 </p>
 
-Last reviewed: 2026-08-16
+Last reviewed: 2026-12-12
 
 This document describes every active cog, its runtime behavior, and its slash commands. For installation and the shortest setup path, start with the [project README](../../README.md).
 
@@ -47,7 +47,9 @@ Automatic detection first requires a marker (`缺`, `等`, `=`, `＝`, or `q`) f
 
 Messages of exactly six characters are silently ignored when they contain no equals sign, Chinese character, or whitespace. This compatibility filter does not apply when the message contains `flex`, `rank`, `aram`, or `hks`, case-insensitively.
 
-The invitation can include the author's signature. If the author is outside voice, the response links to the configured room-entry channel and uses either the normal room-creation prompt or the gentler single-person prompt. Ignore lists prevent automatic handling for selected users and text channels. The room control panel and invitation panel share the same full-room update path, so both produce the same final state.
+Invitations can include the author's signature. Outside voice, a keyword match selects the regular or solo prompt card. An explicit `/invt` outside voice uses the regular card. Both cards link to `invitation.default_create_room_channel_id`. Ignore lists exclude specific users and channels from automatic handling.
+
+Only the original author, while still in the room, can click the invitation's **🚫标记已满** button. Members in that room can use its control panel. Both actions end recruitment, remove the invitation buttons and refresh the board without changing the room lock.
 
 Invitation text and displayed signatures remove `@everyone`, `@here`, `<@ID>`, and `<@&ID>`. The `<@!ID>` form remains visible, as do channel links and ordinary `@names` without these filtered sequences. New invitations allow mention notifications only to their author: if A's invitation includes `<@!B>`, B remains visible but the bot cannot notify B. Full-state edits disable all mention notifications. This applies to automatic invitations and `/invt`; the user's source message and saved signature remain unchanged.
 
@@ -67,11 +69,11 @@ TeamupDisplayCog maintains one or more live boards for active team-up invitation
 
 Each room has at most one active invitation. Boards show invitations published within the last five minutes, controlled by `display.invitation_expire_minutes`. Republishing in the same room restarts that window; expired entries disappear on the next refresh without ending the invitation or disabling its full buttons. Both full buttons use the same persistent lifecycle. Full, replacement, or room deletion ends the invitation and removes its buttons. Completed, successfully synchronized history is retained for 14 days. The background refresh interval remains fixed at two minutes; `display.refresh_interval_minutes` is a compatibility field.
 
-Each game lists newest teams first. Entries include the original request, current room occupancy, author and relative time. Join buttons link directly to voice channels without creating invites. Empty boards and voice prompts link to `invitation.default_create_room_channel_id`.
+Each game lists newest teams first. Entries include the filtered, length-limited request, current room occupancy, author and relative time. Join buttons link directly to voice channels without creating invites. On an empty board, the button to the right of the prompt links to `invitation.default_create_room_channel_id`. The button is omitted when no entry is configured.
 
-Each Components V2 message fits up to 10 complete teams. Text and component budgets can cause earlier page breaks. The original board link stays in place. Additional messages are tracked in `teamup_display_pages`, reused in order across restarts, and removed when no longer needed. Discord cannot convert V2 messages back to embeds. Plan for a replacement board before reverting to an older renderer.
+Each Components V2 message fits up to 10 complete teams. A page breaks sooner if it would exceed 40 components or 4,000 UTF-16 text units. Game headings repeat with the full group count on subsequent pages. The original board link stays in place. Additional messages are tracked in `teamup_display_pages`, reused in order across restarts, and removed when no longer needed. Discord cannot convert V2 messages back to embeds. Plan for a replacement board before reverting to an older renderer.
 
-Invitations, prompts and boards use Discord-hosted stickers available in the current guild matching the names in `resources/images/teamup/manifest.json`. New invitations pick randomly. Board art stays stable for the latest invitation or, when empty, the UTC day. Missing art falls back to the author avatar, then the bot avatar, then no thumbnail.
+Invitations, prompts and boards use Discord-hosted stickers available in the current guild matching the names in `resources/images/teamup/manifest.json`. The repository includes 31 GIFs with frame counts and checksums. The bot does not upload those files to the guild sticker list. New invitations and prompts pick randomly. Board art stays stable for the latest invitation or, when empty, the UTC day. Invitations and reminders fall back to the author avatar, then the bot avatar. Boards fall back to the bot avatar. Without an avatar, the thumbnail is omitted.
 
 Boards apply the invitation text filter when rendering each entry, including historical records. Creating or refreshing a board disables all mention notifications, including retained `<@!ID>` mentions.
 
@@ -169,11 +171,15 @@ Leave both `main.features.privateroom` and `main.features.shop` enabled. Edit ea
 | `gradient.enabled` | `false` | Show gradient purchases, switching, removal and renewal |
 | `gradient.role_ids` | All zero | Set distinct guild role IDs for `glacier`, `sunset` and `nebula` |
 | `gradient.sponsor_role_id` | 0 | Zero uses `role.signature.helper_role_id` |
-| `gradient.duration_days`, `price`, `sponsor_price` | 31, 600, 500 | Days per term, standard price and sponsor price for both purchases and renewals |
+| `gradient.duration_days`, `gradient.price`, `gradient.sponsor_price` | 31, 600, 500 | Days per term, standard price and sponsor price for both purchases and renewals |
 
-Create three cosmetic gradient roles without permissions or channel grants. Keep them below the bot and moderation roles and above regular colors. The panel uses `resources/images/shop/gradient-roles.png`. The bot reuses or creates application emojis named `shop_glacier`, `shop_sunset` and `shop_nebula`. Text buttons work if art or emojis are unavailable. Upload role icons separately in server settings.
+1. Give the bot Manage Roles and create three two-color gradient roles without permissions or channel grants. Keep them below the bot and moderation roles and above ordinary colors. Solid and holographic roles are ineligible.
+2. Set [`gradient.role_ids`](../../bot/config/privateroom.yaml.example) to three distinct role IDs separate from the sponsor role. Check the prices and duration, then enable `gradient.enabled`. The shop displays the difference between the two prices, 100 points by default. Room voice discounts do not apply to passes.
+3. For a new shop selling rooms, create the category with `/privateroom_init` before publishing with `/privateroom_setup <channel>`. Existing panels refresh automatically. Never use `/privateroom_reset` to refresh a panel.
 
-Click a color to get a private quote. An active pass allows free switching. Click the selected color again to restore the previous appearance without losing time. Renew manually from the private receipt to extend the current expiry. Disabling a product hides its controls while expiry processing continues. Pass cleanup retries every minute. A gradient-only shop requires no room category.
+[Shop artwork](../../resources/images/shop) includes three scenes and corresponding icons for `glacier`, `sunset` and `nebula`. The panel uses `gradient-roles.png`. The bot reuses or creates application emojis named `shop_glacier`, `shop_sunset` and `shop_nebula`. Text buttons work if art or emojis are unavailable. Upload role icons separately in server settings.
+
+Click a color to get a private quote. Confirmation rechecks sponsor eligibility, pricing, duration and balance. An active pass allows free switching. Click the selected color again to restore the previous appearance without losing time. Renew manually from the private receipt to extend the current expiry. Disabling a product hides its controls while expiry processing continues. Pass cleanup retries every minute. A gradient-only shop requires no room category.
 
 #### Private rooms
 
@@ -190,9 +196,9 @@ Users can restore saved room settings when the recorded room is missing. Adminis
 
 | Command | Purpose |
 | --- | --- |
-| `/privateroom_init` | Initialize or refresh the private-room system |
-| `/privateroom_setup <channel>` | Configure the shop panel and category |
-| `/privateroom_reset` | Reset private-room setup state |
+| `/privateroom_init` | Create and register the private-room category |
+| `/privateroom_setup <channel>` | Publish the points shop panel |
+| `/privateroom_reset` | After confirmation, delete the room category, its channels, shop messages and room records |
 | `/privateroom_fix <user> <days>` | Set the remaining validity of an active room |
 | `/privateroom_list` | List active rooms |
 | `/privateroom_ban <user>` | Block a user from private-room operations |
