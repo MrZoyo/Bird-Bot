@@ -19,7 +19,6 @@ from bot.utils.i18n import t
 
 from .views import (
     AchievementOperationView,
-    AchievementRankingView,
     AchievementRefreshView,
     ConfirmationView,
     RankView,
@@ -284,38 +283,6 @@ class AchievementCog(commands.Cog):
         view.message = await interaction.edit_original_response(embed=embed, view=view)
 
     @app_commands.command(
-        name="achievement_ranking",
-        description=locale_str(
-            "Display the achievement rankings",
-            key="achievements.achievement_ranking.description",
-        ),
-    )
-    @app_commands.describe(
-        date=locale_str(
-            "Optional lookup date in format YYYY-MM (eg. 2024-07)",
-            key="achievements.achievement_ranking.params.date",
-        ),
-    )
-    async def achievement_ranking(self, interaction: discord.Interaction, date: str = None):
-        # Defer the interaction
-        await interaction.response.defer()
-
-        # Validate date format
-        if date and not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", date):
-            await interaction.followup.send("Invalid date format. Please use YYYY-MM.", ephemeral=True)
-            return
-
-        if not date:
-            view = AchievementRankingView(self.bot, self.db)
-        else:
-            year, month = date.split("-")
-            view = AchievementRankingView(self.bot, self.db, int(year), int(month))
-
-        embed = await view.format_page()
-        # Correct method to edit the message after deferring
-        await interaction.edit_original_response(embed=embed, view=view)
-
-    @app_commands.command(
         name="check_ach_ops",
         description=locale_str(
             "Check the records of manual operations on achievements",
@@ -343,7 +310,6 @@ class AchievementCog(commands.Cog):
 
     async def fetch_extended_rankings(self, year=None, month=None):
         """Fetch top 40 users for each achievement type using database manager"""
-        # Define result structure based on achievement_ranking config
         achievement_types = []
         for achievement in self.get_visible_achievement_rankings():
             achievement_types.append(achievement.get('type'))

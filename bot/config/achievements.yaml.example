@@ -153,7 +153,7 @@ achievements_ranking_emoji:
 - ':nine:'
 - ':keycap_ten:'
 # 排行榜类别列表。每一项字段：
-# name：/achievement_ranking 和 /rank 的该类别字段标题；
+# name：/rank 的该类别字段标题；
 # type：要统计的成就类型，必须和 achievements[].type / achievements_type_name 的 key 对应。
 achievements_ranking:
 - name: ':heart: 添加最多反应 :heart: '

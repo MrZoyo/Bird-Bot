@@ -421,6 +421,8 @@ def test_persistent_dynamic_dispatch_reconstructs_after_restart(monkeypatch):
         store = ViewStore(SimpleNamespace())
         store.add_dynamic_items(InvitationFullButton)
         button = InvitationFullButton(123)
+        assert button.item.label == LegacyInvitationFullButton().item.label == '🚫标记已满'
+        assert button.custom_id == 'teamup:full:v1:123'
         original = discord.ui.LayoutView(timeout=None)
         original.add_item(discord.ui.Container(discord.ui.ActionRow(button)))
         from discord.components import _component_factory

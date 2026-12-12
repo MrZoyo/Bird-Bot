@@ -31,10 +31,6 @@ achievements:
       reactions: "要减少的反应次数"
       messages: "要减少的消息数"
       time_spent: "要减少的语音时长（秒）"
-  achievement_ranking:
-    description: "显示成就排行榜"
-    params:
-      date: "可选月份，格式 YYYY-MM（例如 2024-07）"
   check_ach_ops:
     description: "查看成就手动调整的操作记录"
   rank:

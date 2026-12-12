@@ -1,9 +1,10 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import discord
 
-from bot.cogs.achievement import views as achievement_views
+from bot.cogs.achievement import AchievementCog, views as achievement_views
 from bot.cogs.achievement.views import (
     AchievementRefreshView,
     ConfirmationView,
@@ -321,6 +322,35 @@ def test_confirmation_timeout_edits_message_when_present(monkeypatch):
             ("message_edit", "**Timeout: No longer accepting interactions.**", view),
         ]
         assert all(child.disabled for child in view.children)
+
+    asyncio.run(scenario())
+
+
+def test_rank_is_the_only_ranking_command_and_keeps_monthly_all_button(monkeypatch):
+    async def scenario():
+        _install_achievement_config(monkeypatch)
+        cog = AchievementCog.__new__(AchievementCog)
+        commands = {cmd.name: cmd for cmd in cog.get_app_commands()}
+        assert "achievement_ranking" not in commands
+        assert [(p.name, p.required) for p in commands["rank"].parameters] == [("date", False)]
+
+        cog.hidden_achievement_types = set()
+        cog.achievement_config = {"achievements_ranking": [{"type": "time_spent", "name": "Voice Time"}]}
+        cog.bot = FakeBot(cog)
+        cog.bot.user = SimpleNamespace(avatar=None)
+        fetch = AsyncMock(return_value={"time_spent": [(101, 900)]})
+        cog.db = SimpleNamespace(get_all_monthly_leaderboards=fetch)
+        interaction = FakeInteraction(events=[])
+        interaction.followup = SimpleNamespace(send=AsyncMock())
+        await commands["rank"].callback(cog, interaction, date="2026-04")
+        fetch.assert_awaited_once_with("2026", "04", ["time_spent"], 40)
+
+        view = interaction.followup.send.await_args.kwargs["view"]
+        click = FakeInteraction(events=[])
+        await view.all_button.callback(click)
+        embed = click.original_edits[0]["embed"]
+        assert embed.title == "Rankings (2026-04)"
+        assert "<@101> - 15" in embed.fields[0].value
 
     asyncio.run(scenario())
 

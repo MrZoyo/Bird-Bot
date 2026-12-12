@@ -107,9 +107,8 @@ AchievementCog 记录反应、消息、语音时长和签到统计。它提供�
 | `/achievements [member] [date]` | 显示成就进度，可指定 `2026-08` 等月份 |
 | `/increase_achievement <member> [reactions] [messages] [time_spent]` | 确认后增加进度 |
 | `/decrease_achievement <member> [reactions] [messages] [time_spent]` | 确认后减少进度 |
-| `/achievement_ranking [date]` | 显示分类排行榜 |
 | `/check_ach_ops` | 查看手动成就操作记录 |
-| `/rank [date]` | 打开互动排行榜面板 |
+| `/rank [date]` | 点击「全部排名」查看各分类前 10 名，点击分类查看前 40 名，可指定月份（YYYY-MM） |
 
 ### RoleCog
 

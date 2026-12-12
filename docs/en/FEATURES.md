@@ -107,9 +107,8 @@ Achievement definitions and their role IDs live in `achievements.yaml`. Categori
 | `/achievements [member] [date]` | Show achievement progress, optionally for a month such as `2026-08` |
 | `/increase_achievement <member> [reactions] [messages] [time_spent]` | Add progress after confirmation |
 | `/decrease_achievement <member> [reactions] [messages] [time_spent]` | Remove progress after confirmation |
-| `/achievement_ranking [date]` | Show category leaderboards |
 | `/check_ach_ops` | Review manual achievement operations |
-| `/rank [date]` | Open the interactive ranking panel |
+| `/rank [date]` | View the top 10 in every category or the top 40 in one category, optionally for a month (YYYY-MM) |
 
 ### RoleCog
 

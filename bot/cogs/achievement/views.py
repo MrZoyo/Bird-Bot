@@ -183,58 +183,6 @@ class ConfirmationView(View):
         await interaction.response.edit_message(content="**Operation cancelled!**", view=self)
 
 
-class AchievementRankingView(View):
-    def __init__(self, bot, db_manager, year=None, month=None):
-        super().__init__(timeout=180.0)
-        self.bot = bot
-        self.year = year
-        self.month = month
-        self.db = db_manager
-
-        self.achievement_config = config.get_config('achievements')
-
-    async def format_page(self):
-        achievement_cog = self.bot.get_cog('AchievementCog')
-        ranking_configs = achievement_cog.get_visible_achievement_rankings()
-
-        # Fetch leaderboards using database manager
-        top_users = {}
-        if self.year is None and self.month is None:
-            for ranking in ranking_configs:
-                achievement_type = ranking["type"]
-                top_users[achievement_type] = await self.db.get_leaderboard(achievement_type, 10)
-        else:
-            for ranking in ranking_configs:
-                achievement_type = ranking["type"]
-                top_users[achievement_type] = await self.db.get_monthly_leaderboard(
-                    self.year, self.month, achievement_type, 10
-                )
-
-        # Define the emojis for the ranks
-        rank_emojis = self.achievement_config['achievements_ranking_emoji']
-
-        # Load the achievement_ranking
-        achievements_ranking = ranking_configs
-
-        # Create an embed with the rankings
-        title = t('achievements.achievements_ranking_title')
-        if self.year is not None and self.month is not None:
-            embed = discord.Embed(title=f"{title} ({self.year}-{self.month})", color=discord.Color.blue())
-        else:
-            embed = discord.Embed(title=title, color=discord.Color.blue())
-
-        for achievement in achievements_ranking:
-            ranking = ""
-            for i, (user_id, count) in enumerate(top_users[achievement["type"]]):
-                user = await self.bot.fetch_user(user_id)
-                if achievement["type"] == "time_spent":
-                    count /= 60  # Convert seconds to minutes
-                ranking += f"{rank_emojis[i]} {user.mention} - {int(count)}\n"
-            embed.add_field(name=achievement["name"], value=ranking if ranking else "No data", inline=False)
-
-        return embed
-
-
 class AchievementOperationView(discord.ui.View):
     def __init__(self, bot, user_id, operations, page=1):
         super().__init__(timeout=180.0)
@@ -368,7 +316,6 @@ class RankView(discord.ui.View):
         """Handle click on the 'All Rankings' button"""
         await interaction.response.defer()
 
-        # Format and display all rankings (like the original achievement_ranking)
         embed = self.format_all_rankings_embed()
         await interaction.edit_original_response(embed=embed, view=self)
 
