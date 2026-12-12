@@ -101,22 +101,27 @@ class PrivateRoomShopView(discord.ui.LayoutView):
             return
 
         title = f"## {t('privateroom.store.title')}"
+        if rooms_enabled:
+            title += "\n" + t('privateroom.store.welcome')
         reward = getattr(cog, 'daily_reward', None)
         if reward:
-            title += "\n-# " + t('privateroom.store.checkin', reward=reward)
-        panel = discord.ui.Container(discord.ui.TextDisplay(title), accent_color=0x8791FF)
+            title += "\n" + t('privateroom.store.checkin', reward=reward)
+        avatar = self.cog.bot.user.avatar
+        header = (discord.ui.Section(title, accessory=discord.ui.Thumbnail(avatar.url))
+                  if avatar else discord.ui.TextDisplay(title))
+        panel = discord.ui.Container(header, accent_color=discord.Color.purple())
         self._add_gradient(panel, gradient, show_banner)
         if rooms_enabled:
             self._add_rooms(panel)
         self.add_item(panel)
 
     def _add_gradient(self, panel: discord.ui.Container, gradient: dict, show_banner: bool):
-        heading = t('privateroom.store.gradient', price=gradient['price'], days=gradient['duration_days'])
-        description = t('privateroom.store.choices')
+        heading = t('privateroom.store.gradient')
+        price = t('privateroom.store.terms', price=gradient['price'], days=gradient['duration_days'])
         if gradient.get('sponsor_role_id'):
-            description = t('privateroom.store.sponsor', price=gradient['sponsor_price']) + '\n' + description
+            price += '　' + t('privateroom.store.sponsor', price=gradient['sponsor_price'])
         panel.add_item(discord.ui.Separator())
-        panel.add_item(discord.ui.TextDisplay(f"### {heading}\n{description}"))
+        panel.add_item(discord.ui.TextDisplay(f"### {heading}\n{price}\n{t('privateroom.store.choices')}"))
         if show_banner:
             gallery = discord.ui.MediaGallery()
             gallery.add_item(media='attachment://gradient-roles.png', description=t('privateroom.store.banner'))
@@ -143,20 +148,24 @@ class PrivateRoomShopView(discord.ui.LayoutView):
 
     def _add_rooms(self, panel: discord.ui.Container):
         conf = self.cog.conf
-        heading = t('privateroom.store.room', price=conf['points_cost'], days=conf['room_duration_days'])
-        description = t(
-            'privateroom.store.availability',
-            available=self.available_rooms if self.available_rooms is not None else conf['max_rooms'],
-            total=conf['max_rooms'],
-            hours=conf['voice_hours_threshold'],
-        )
+        available = self.available_rooms if self.available_rooms is not None else conf['max_rooms']
+        stock = (t('privateroom.store.availability', available=available, total=conf['max_rooms'])
+                 if available else t('privateroom.store.full'))
+        lines = [
+            f"### {t('privateroom.store.room')}　·　{stock}",
+            t('privateroom.store.terms', price=conf['points_cost'], days=conf['room_duration_days']),
+            t('privateroom.store.discount', hours=conf['voice_hours_threshold']),
+        ]
         bonus = conf.get('booster_discount_hours', 30)
-        footer = t('privateroom.store.bonus', hours=bonus) if bonus else ''
-        footer += t('privateroom.store.expiration')
+        if bonus:
+            lines.append(t('privateroom.store.bonus', hours=bonus))
         panel.add_item(discord.ui.Separator())
-        panel.add_item(discord.ui.TextDisplay(f"### {heading}\n{description}\n-# {footer}"))
+        panel.add_item(discord.ui.TextDisplay("\n".join(lines)))
+        panel.add_item(discord.ui.Separator())
+        panel.add_item(discord.ui.TextDisplay(f"-# {t('privateroom.store.expiration')}"))
         panel.add_item(discord.ui.ActionRow(*self._room_buttons(
             t('privateroom.store.purchase'), t('privateroom.store.renewal'), t('privateroom.store.restore'),
+            icons=True,
         )))
 
     def _room_store(self) -> discord.ui.Container:
@@ -182,15 +191,19 @@ class PrivateRoomShopView(discord.ui.LayoutView):
             ),
         )
 
-    def _room_buttons(self, buy: str, renew: str, restore: str) -> list[discord.ui.Button]:
+    def _room_buttons(self, buy: str, renew: str, restore: str, *, icons: bool = False) -> list[discord.ui.Button]:
+        # Legacy single-product labels already include server-customized emoji.
         purchase_button = discord.ui.Button(
             style=discord.ButtonStyle.primary, label=buy, custom_id='purchase_privateroom',
+            emoji='🛍️' if icons else None,
         )
         renewal_button = discord.ui.Button(
             style=discord.ButtonStyle.secondary, label=renew, custom_id='advance_renewal_privateroom',
+            emoji='⏰' if icons else None,
         )
         restore_button = discord.ui.Button(
-            style=discord.ButtonStyle.secondary, label=restore, custom_id='restore_privateroom',
+            style=discord.ButtonStyle.success, label=restore, custom_id='restore_privateroom',
+            emoji='🔄' if icons else None,
         )
         purchase_button.callback = self.purchase_callback
         renewal_button.callback = self.renewal_callback

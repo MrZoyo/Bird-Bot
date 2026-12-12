@@ -127,38 +127,44 @@ gradient:
   sunset: 落日
   nebula: 星云
   unavailable: 渐变昵称暂不可用，请稍后再试或联系管理员。
-  changed: 月卡状态或价格已变更，请从商店重新选择。本次未扣费。
-  error: 渐变昵称操作未完成，请先检查积分流水和身份组。如有异常请联系管理员。
-  balance_low: '需要 **{price}** 积分，当前余额 **{balance}** 积分。'
-  purchase_title: '### 开通渐变昵称 · {color}'
-  renew_title: '### 续费渐变昵称'
+  changed: 本次没有扣分。月卡状态、价格或余额有变化，请回到商店重新选择。
+  error: 暂时无法确认操作结果。请先查看积分记录和身份组，如有异常请联系管理员。
+  balance_low: '积分还不够哦。你有 **{balance}** 积分，本次需要 **{price}** 积分。'
+  purchase_title: '### 🎨 开通渐变月卡，先用「{color}」'
+  renew_title: '### ⏰ 续费渐变月卡'
   quote: |-
-    **{days} 天 · {price} 积分**　当前余额 **{balance}** 积分
-    有效期内可自由换色或恢复原色。到期自动移除，不自动扣费。
+    确认后扣除 **{price}** 积分，增加 **{days}** 天有效期。当前余额 **{balance}** 积分。
+    三款颜色随时免费切换。到期恢复原色，不自动续费。
   confirm_buy: 确认开通
   confirm_renew: 确认续费
   renew: 续费月卡
   cancel: 取消
   cancelled: 已取消，本次未扣费。
-  active: '已佩戴「{color}」。再次点击同一颜色可恢复原色。'
-  inactive: 已恢复原色。月卡仍有效，随时可以再选。
+  active: '✨ 昵称已换上「{color}」！再点「{color}」就能恢复原色。'
+  inactive: 已恢复原色。月卡仍然有效，随时都能换回来。
   paid: '已扣除 **{price}** 积分，剩余 **{balance}** 积分。'
-  renewed: 月卡已续费，当前配色保持不变。
+  renewed: ✅ 续费成功！已从原到期日顺延，昵称颜色保持不变。
   until: '有效期至 <t:{end}:f>（<t:{end}:R>）。'
   buy_note: '开通渐变昵称月卡（{days} 天）'
   renew_note: '续费渐变昵称月卡（{days} 天）'
 store:
-  title: 积分商店
-  checkin: 在语音频道中每日签到可得 {reward} 积分
+  title: 🛍️ 积分商店
+  welcome: 给昵称换个颜色，给小队筑个窝！
+  checkin: '📅 在语音频道签到，每天领 **{reward}** 积分'
   closed: 暂无在售商品。
-  gradient: '渐变昵称　{price} 积分 / {days} 天'
-  sponsor: '服务器助力用户享赞助价 **{price} 积分**'
-  choices: 一次解锁三款，随时换色。再点当前颜色即可恢复原色。
+  terms: '💰 **{price}** 积分　⏰ **{days}** 天'
+  gradient: 🎨 渐变昵称月卡
+  sponsor: '🚀 助力价 **{price}** 积分'
+  choices: |-
+    选个喜欢的颜色，确认后一次解锁三款。
+    换色免费，再点当前颜色就能恢复原色。
   banner: 冰川（青蓝）、落日（金粉）、星云（紫粉）渐变效果示意
-  room: '私人房间　{price} 积分 / {days} 天'
-  availability: '还剩 **{available}/{total}** 间。上月语音时长按比例抵扣，满 **{hours}** 小时免费。'
-  bonus: 助力成员额外计入 {hours} 小时。
-  expiration: 房间到期后将删除频道及聊天记录。
+  room: 🏠 私人房间
+  availability: '剩余 {available}/{total} 间'
+  full: 暂时满房
+  discount: '🐦 **老鸟福利**　上月语音满 **{hours}** 小时免费，没满也能按比例抵扣！'
+  bonus: '🚀 **助力福利**　计算折扣时，语音时长再加 **{hours}** 小时。'
+  expiration: 记得提前续费哦！到期后，房间和聊天记录会一起删除。
   purchase: 购买房间
   renewal: 提前续费
   restore: 误删恢复

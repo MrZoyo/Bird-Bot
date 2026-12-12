@@ -37,22 +37,32 @@ def _cog(*, rooms=True, gradient=True):
 def test_combined_store_uses_two_persistent_rows_and_routes_all_six_buttons():
     async def scenario():
         cog = _cog()
-        view = PrivateRoomShopView(cog, available_rooms=0, show_banner=True)
+        cog.bot.user.avatar = SimpleNamespace(url='https://example.com/avatar.png')
+        view = PrivateRoomShopView(cog, available_rooms=8, show_banner=True)
         assert view.is_persistent()
         (panel,) = view.to_components()
         assert panel['type'] == 17
         parts = panel['components']
-        assert [p['type'] for p in parts] == [10, 14, 10, 12, 1, 14, 10, 1]
-        assert t('privateroom.store.checkin', reward=17) in parts[0]['content']
-        assert t('privateroom.store.gradient', price=600, days=31) in parts[2]['content']
+        assert [p['type'] for p in parts] == [9, 14, 10, 12, 1, 14, 10, 14, 10, 1]
+        assert parts[0]['accessory']['media']['url'] == cog.bot.user.avatar.url
+        header = parts[0]['components'][0]['content']
+        assert t('privateroom.store.welcome') in header
+        assert t('privateroom.store.checkin', reward=17) in header
+        assert t('privateroom.store.gradient') in parts[2]['content']
+        assert t('privateroom.store.terms', price=600, days=31) in parts[2]['content']
         assert t('privateroom.store.sponsor', price=500) in parts[2]['content']
         assert parts[3]['items'][0]['media']['url'] == 'attachment://gradient-roles.png'
         colors = parts[4]['components']
         assert [b['label'] for b in colors] == [t(f'privateroom.gradient.{key}') for key in COLORS]
         assert [int(b['emoji']['id']) for b in colors] == [100, 101, 102]
-        assert t('privateroom.store.room', price=360, days=28) in parts[6]['content']
-        assert t('privateroom.store.availability', available=0, total=40, hours=90) in parts[6]['content']
+        assert t('privateroom.store.room') in parts[6]['content']
+        assert t('privateroom.store.terms', price=360, days=28) in parts[6]['content']
+        assert t('privateroom.store.availability', available=8, total=40) in parts[6]['content']
+        assert t('privateroom.store.discount', hours=90) in parts[6]['content']
         assert t('privateroom.store.bonus', hours=21) in parts[6]['content']
+        assert parts[8]['content'] == '-# ' + t('privateroom.store.expiration')
+        assert [b['emoji']['name'] for b in parts[9]['components']] == ['🛍️', '⏰', '🔄']
+        assert [b['style'] for b in parts[9]['components']] == [1, 2, 3]
 
         buttons = [item for item in view.walk_children() if isinstance(item, discord.ui.Button)]
         assert [b.custom_id for b in buttons] == [f'shop:gradient:{key}' for key in COLORS] + ROOM_IDS
@@ -88,8 +98,18 @@ def test_gradient_store_without_banner_or_emojis_has_clickable_text_labels():
     view = PrivateRoomShopView(cog)
     parts = view.to_components()[0]['components']
     assert [p['type'] for p in parts] == [10, 14, 10, 1]
+    assert t('privateroom.store.welcome') not in parts[0]['content']
     assert t('privateroom.store.sponsor', price=500) not in parts[2]['content']
     assert all(b['label'] and not b.get('emoji') for b in parts[-1]['components'])
+
+
+def test_full_room_store_keeps_renewal_and_omits_zero_bonus():
+    cog = _cog()
+    cog.conf['booster_discount_hours'] = 0
+    parts = PrivateRoomShopView(cog, available_rooms=0).to_components()[0]['components']
+    assert t('privateroom.store.full') in parts[-4]['content']
+    assert t('privateroom.store.bonus', hours=0) not in parts[-4]['content']
+    assert [b['custom_id'] for b in parts[-1]['components']] == ROOM_IDS
 
 
 def test_gradient_configuration_defaults_and_invalid_role_guard():
