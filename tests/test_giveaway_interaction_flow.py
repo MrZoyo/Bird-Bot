@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
 from types import SimpleNamespace
 
 import discord
@@ -10,6 +11,7 @@ from bot.cogs.giveaway import views as giveaway_views
 from bot.cogs.giveaway.cog import GiveawayCog
 from bot.cogs.giveaway.modals import GiveawayDraftState, GiveawayDraftView
 from bot.cogs.giveaway.views import GiveawayPanelView, GiveawayParticipationView
+from bot.utils.giveaway_db import GiveawayDatabaseManager
 
 
 GIVEAWAY_TEXT = {
@@ -117,6 +119,8 @@ class FakeFollowup:
         self.messages = []
 
     async def send(self, content=None, *, ephemeral=False, **kwargs):
+        if "view" in kwargs:
+            assert isinstance(kwargs["view"], discord.ui.View)
         self.events.append(("followup", content, ephemeral))
         self.messages.append({
             "content": content,
@@ -204,43 +208,6 @@ class FakeDraftCog:
         self.saved.append((giveaway_id, view))
 
 
-class FakeGiveawayCog:
-    giveaway_lock = GiveawayCog.giveaway_lock
-
-    def __init__(self, events, *, joined=False, eligible=True, participant_count=0):
-        self._giveaway_locks = {}
-        self.events = events
-        self.joined = joined
-        self.eligible = eligible
-        self.participant_count = participant_count
-        self.added = []
-        self.removed = []
-
-    async def is_participant(self, giveaway_id, participant_id):
-        self.events.append(("is_participant", giveaway_id, participant_id))
-        return self.joined
-
-    async def check_participant_eligibility(self, giveaway_id, participant_id, interaction):
-        self.events.append(("eligibility", giveaway_id, participant_id))
-        return self.eligible
-
-    async def add_participant_to_giveaway(self, giveaway_id, participant_id, interaction):
-        self.events.append(("add_participant", giveaway_id, participant_id))
-        self.added.append((giveaway_id, participant_id))
-
-    async def remove_participant_from_giveaway(self, giveaway_id, participant_id):
-        self.events.append(("remove_participant", giveaway_id, participant_id))
-        self.removed.append((giveaway_id, participant_id))
-
-    async def get_participant_count(self, giveaway_id):
-        self.events.append(("participant_count", giveaway_id))
-        return self.participant_count
-
-    async def fetch_giveaway(self, giveaway_id):
-        self.events.append(("fetch_giveaway", giveaway_id))
-        return {"is_end": False}
-
-
 def _install_view_config(monkeypatch):
     monkeypatch.setattr(giveaway_views, "t", lambda key: GIVEAWAY_TEXT[key])
 
@@ -248,16 +215,6 @@ def _install_view_config(monkeypatch):
 def _fake_t(key, **kwargs):
     value = GIVEAWAY_TEXT[key]
     return value.format_map(kwargs) if kwargs else value
-
-
-def _build_participation_view(monkeypatch, events, fake_cog):
-    _install_view_config(monkeypatch)
-    message = FakeMessage(900, events)
-    channel = FakeChannel(10, message, events)
-    bot = FakeBot(channel=channel, cog=fake_cog)
-    view = GiveawayParticipationView(bot, "ga-1", channel.id)
-    view.message_id = message.id
-    return view, message
 
 
 def _walk_components(components):
@@ -431,166 +388,137 @@ def test_giveaway_draft_publish_sends_v2_panel_and_persists(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_giveaway_participate_adds_user_then_updates_participant_embed(monkeypatch):
-    async def scenario():
-        events = []
-        fake_cog = FakeGiveawayCog(events, joined=False, eligible=True, participant_count=1)
-        view, message = _build_participation_view(monkeypatch, events, fake_cog)
-        interaction = FakeInteraction(FakeUser(123, "User", "user", "<@123>"), events)
+async def _build_command_cog(tmp_path, monkeypatch):
+    _install_view_config(monkeypatch)
+    monkeypatch.setattr(giveaway_cog, "t", _fake_t)
 
-        await view.participate(interaction)
+    async def permitted(*args, **kwargs):
+        return True
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "is_participant",
-            "eligibility",
-            "add_participant",
-            "response",
-            "fetch_message",
-            "participant_count",
-            "message_edit",
-        ]
-        assert fake_cog.added == [("ga-1", 123)]
-        assert interaction.response.messages[0]["content"] == "joined"
-        assert interaction.response.messages[0]["ephemeral"] is True
-        assert message.edits[0]["embed"].fields[0].value == "1"
-
-    asyncio.run(scenario())
-
-
-def test_giveaway_exit_removes_user_before_response_and_embed_refresh(monkeypatch):
-    async def scenario():
-        events = []
-        fake_cog = FakeGiveawayCog(events, joined=True, participant_count=0)
-        view, message = _build_participation_view(monkeypatch, events, fake_cog)
-        interaction = FakeInteraction(FakeUser(123, "User", "user", "<@123>"), events)
-
-        await view.exit(interaction)
-
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "fetch_giveaway",
-            "is_participant",
-            "remove_participant",
-            "response",
-            "fetch_message",
-            "participant_count",
-            "message_edit",
-        ]
-        assert fake_cog.removed == [("ga-1", 123)]
-        assert interaction.response.messages[0]["content"] == "left"
-        assert interaction.response.messages[0]["ephemeral"] is True
-        assert message.edits[0]["embed"].fields[0].value == "in progress"
-
-    asyncio.run(scenario())
-
-
-def _build_command_cog(events, giveaway_details):
+    monkeypatch.setattr(giveaway_cog, "check_channel_validity", permitted)
     cog = object.__new__(GiveawayCog)
     cog._giveaway_locks = {}
+    cog.giveaways = {}
     cog.giveaway_channel_id = 10
     cog.giveaway_embed_cancel_label = "[CANCEL] "
-    cog.giveaway_embed_earlyend_label = "[END] "
+    cog.giveaway_embed_earlyend_label = "[EARLY] "
+    cog.giveaway_embed_end_label = "[END] "
     cog.giveaway_embed_winner_title = "Winners"
-    cog.giveaway_embed_no_winner = "No winner"
-    message = FakeMessage(giveaway_details["message_id"], events)
-    channel = FakeChannel(10, message, events)
-    cog.bot = FakeBot(channel=channel, cog=cog)
-
-    async def fetch_giveaway(giveaway_id):
-        events.append(("fetch_giveaway", giveaway_id))
-        return giveaway_details
-
-    async def mark_giveaway_as_ended(giveaway_id):
-        events.append(("mark_ended", giveaway_id))
-
-    async def draw_winners(giveaway_id, winner_number):
-        events.append(("draw_winners", giveaway_id, winner_number))
-        return [101]
-
-    async def notify_winners(winners, prizes, giveaway_id):
-        events.append(("notify_winners", winners, prizes, giveaway_id))
-
-    async def update_giveaway(giveaway_id, winners):
-        events.append(("update_giveaway", giveaway_id, winners))
-
-    cog.fetch_giveaway = fetch_giveaway
-    cog.mark_giveaway_as_ended = mark_giveaway_as_ended
-    cog.draw_winners = draw_winners
-    cog.notify_winners = notify_winners
-    cog.update_giveaway = update_giveaway
+    message = FakeMessage(900, [])
+    cog.bot = FakeBot(channel=FakeChannel(10, message, []), cog=cog)
+    cog.bot.is_closed = lambda: False
+    cog.db = GiveawayDatabaseManager(str(tmp_path / 'giveaway.db'))
+    await cog.db.initialize_database()
+    await cog.db.insert_giveaway(
+        1, 900, datetime.now().isoformat(), 60, 1, "Prize", "Desc", 99, None, 0, 0, 0,
+    )
     return cog, message
 
 
-def test_cancel_giveaway_marks_ended_before_disabling_message(monkeypatch):
+def _interaction(user_id):
+    return FakeInteraction(FakeUser(user_id, "User", "user", f"<@{user_id}>"), [])
+
+
+def test_giveaway_concurrent_join_and_exit_from_both_panels(tmp_path, monkeypatch):
     async def scenario():
-        _install_view_config(monkeypatch)
+        cog, message = await _build_command_cog(tmp_path, monkeypatch)
+        legacy = GiveawayParticipationView(cog.bot, "0001", 10)
+        panel = GiveawayPanelView(cog.bot, 1, 10)
+        users = [_interaction(i) for i in range(1, 11)]
+        await asyncio.gather(*(
+            (legacy if i % 2 else panel).participate(user) for i, user in enumerate(users)
+        ))
+        assert all(u.followup.messages[0]["content"] == "joined" for u in users)
+        assert all(u.followup.messages[0]["ephemeral"] for u in users)
+        assert sorted(map(int, await cog.db.fetch_participant_ids(1))) == list(range(1, 11))
+        assert message.edits[-1]["embed"].fields[0].value == "10"
 
-        async def check_channel_validity(interaction, *args, **kwargs):
-            return True
+        duplicate = _interaction(1)
+        await panel.participate(duplicate)
+        assert duplicate.followup.messages[0]["content"] == "already joined"
+        leave = _interaction(1)
+        await duplicate.followup.messages[0]["view"].children[0].callback(leave)
+        assert leave.followup.messages[0]["content"] == "left"
+        assert not await cog.db.is_participant(1, 1)
+        assert message.edits[-1]["embed"].fields[0].value == "9"
 
-        monkeypatch.setattr(giveaway_cog, "check_channel_validity", check_channel_validity)
-        events = []
-        cog, message = _build_command_cog(events, {
-            "message_id": 900,
-            "is_end": False,
-        })
-        interaction = FakeInteraction(FakeUser(1, "Admin", "admin", "<@1>"), events)
+        await cog.db.update_giveaway_duration(1, 0)
+        late_join, late_exit = _interaction(1), _interaction(2)
+        await asyncio.gather(legacy.participate(late_join), panel.exit(late_exit))
+        assert all(u.followup.messages[0]["content"] == "ended" for u in (late_join, late_exit))
+        assert sorted(map(int, await cog.db.fetch_participant_ids(1))) == list(range(2, 11))
 
-        await GiveawayCog.cancel_giveaway.callback(cog, interaction, "ga-1")
+    asyncio.run(scenario())
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "defer",
-            "fetch_giveaway",
-            "mark_ended",
-            "fetch_message",
-            "message_edit",
-            "followup",
-        ]
+
+def test_cancel_giveaway_marks_ended_before_disabling_message(tmp_path, monkeypatch):
+    async def scenario():
+        cog, message = await _build_command_cog(tmp_path, monkeypatch)
+        interaction = _interaction(1)
+        normal_edit = message.edit
+
+        async def edit(**kwargs):
+            assert (await cog.db.fetch_giveaway(1))["is_end"]
+            await normal_edit(**kwargs)
+
+        message.edit = edit
+        await GiveawayCog.cancel_giveaway.callback(cog, interaction, "1")
         assert message.edits[0]["embed"].title == "[CANCEL] Giveaway"
         assert all(child.disabled for child in message.edits[0]["view"].children)
-        assert interaction.followup.messages[0]["content"] == "Giveaway ga-1 has been cancelled."
+        assert interaction.followup.messages[0]["content"] == "Giveaway 1 has been cancelled."
         assert interaction.followup.messages[0]["ephemeral"] is False
 
     asyncio.run(scenario())
 
 
-def test_end_giveaway_draws_notifies_updates_db_then_disables_message(monkeypatch):
+def test_end_giveaway_commits_once_before_notifications_and_panel_edits(tmp_path, monkeypatch):
     async def scenario():
-        _install_view_config(monkeypatch)
+        cog, message = await _build_command_cog(tmp_path, monkeypatch)
+        await cog.db.insert_giveaway(
+            2, 901, datetime.now().isoformat(), 0, 1, "Prize", "Desc", 99, None, 0, 0, 0,
+        )
+        for giveaway_id in (1, 2):
+            await cog.db.add_participant(giveaway_id, 101)
+            await cog.db.add_participant(giveaway_id, 202)
+        draws = []
+        notifications = []
 
-        async def check_channel_validity(interaction, *args, **kwargs):
-            return True
+        def draw(population, k):
+            draws.append(population)
+            return [population[len(draws) - 1]]
 
-        monkeypatch.setattr(giveaway_cog, "check_channel_validity", check_channel_validity)
-        events = []
-        cog, message = _build_command_cog(events, {
-            "message_id": 900,
-            "winner_number": 1,
-            "prizes": "Prize",
-            "is_end": False,
-        })
-        interaction = FakeInteraction(FakeUser(1, "Admin", "admin", "<@1>"), events)
+        async def notify(winners, prize, giveaway_id):
+            saved = await cog.db.fetch_winner_ids(giveaway_id)
+            notifications.append((giveaway_id, winners, saved))
+            if giveaway_id == 1:
+                raise RuntimeError("notification failed")
 
-        await GiveawayCog.end_giveaway.callback(cog, interaction, "ga-1")
+        normal_edit = message.edit
+        attempts = []
 
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "defer",
-            "fetch_giveaway",
-            "draw_winners",
-            "notify_winners",
-            "update_giveaway",
-            "fetch_message",
-            "message_edit",
-            "followup",
-        ]
-        assert events[4] == ("update_giveaway", "ga-1", [101])
-        assert message.edits[0]["embed"].title == "[END] Giveaway"
-        assert message.edits[0]["embed"].fields[-1].name == "Winners"
+        async def transient_failure(**kwargs):
+            attempts.append(kwargs["embed"].fields[-1].value)
+            if len(attempts) == 1:
+                raise discord.HTTPException(SimpleNamespace(status=503, reason="unavailable"), "retry")
+            await normal_edit(**kwargs)
+
+        monkeypatch.setattr(giveaway_cog.random, "sample", draw)
+        cog.notify_winners = notify
+        await GiveawayCog.end_giveaway.callback(cog, _interaction(1), "1")
+        assert message.edits[0]["embed"].title == "[EARLY] Giveaway"
         assert message.edits[0]["embed"].fields[-1].value == "<@101>"
         assert all(child.disabled for child in message.edits[0]["view"].children)
-        assert interaction.followup.messages[0]["content"] == "Giveaway ga-1 has been ended early."
+
+        message.edit = transient_failure
+        await GiveawayCog.check_giveaways.coro(cog)
+        await GiveawayCog.check_giveaways.coro(cog)
+        for giveaway_id in (1, 2):
+            await GiveawayCog.end_giveaway.callback(cog, _interaction(1), str(giveaway_id))
+            assert (await cog.db.fetch_giveaway(giveaway_id))["is_end"]
+        assert attempts == ["<@202>", "<@202>"]
+        assert len(draws) == 2
+        assert notifications == [(1, ["101"], [101]), (2, ["202"], [202])]
+        assert await cog.db.fetch_winner_ids(1) == [101]
+        assert await cog.db.fetch_winner_ids(2) == [202]
 
     asyncio.run(scenario())

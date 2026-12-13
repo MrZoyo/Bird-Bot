@@ -151,7 +151,9 @@ class ConfirmationView(View):
 
     @discord.ui.button(label="Confirm", style=discord.ButtonStyle.green)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-        # Immediate feedback
+        if self.is_finished():
+            return await interaction.response.defer()
+        self.stop()
         await interaction.response.edit_message(content="**Processing your request...**", view=None)
 
         # Apply changes using database manager
@@ -173,7 +175,10 @@ class ConfirmationView(View):
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.red)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.edit_message(content="**Operation cancelled!**", view=self)
+        if self.is_finished():
+            return await interaction.response.defer()
+        self.stop()
+        await interaction.response.edit_message(content="**Operation cancelled!**", view=None)
 
 
 class AchievementOperationView(discord.ui.View):

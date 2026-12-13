@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import discord
 
@@ -173,7 +174,7 @@ class FakeBot:
 
 class FakeStoredRoleDB:
     async def get_all_role_views(self, table):
-        return [(111, 222)]
+        return [(108, 221), (109, 222), (110, 222), (111, 222)]
 
     async def remove_role_view(self, message_id, channel_id, table):
         raise AssertionError("stored signature view should not be removed")
@@ -195,6 +196,11 @@ class FakeStoredChannel:
         self.message = message
 
     async def fetch_message(self, message_id):
+        if message_id == 109:
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="denied"), "denied")
+        if message_id == 110:
+            error = discord.HTTPException(SimpleNamespace(status=503, reason="busy"), "busy")
+            return SimpleNamespace(edit=AsyncMock(side_effect=error))
         assert message_id == 111
         return self.message
 
@@ -433,12 +439,16 @@ def test_signature_view_restore_refreshes_embed_with_configured_cooldown(monkeyp
             bot=SimpleNamespace(
                 user=SimpleNamespace(avatar=None),
                 get_channel=lambda channel_id: stored_channel if channel_id == 222 else None,
+                fetch_channel=AsyncMock(side_effect=discord.Forbidden(
+                    SimpleNamespace(status=403, reason="denied"), "denied",
+                )),
             ),
         )
         role_cog._build_signature_pickup_embed = lambda: RoleCog._build_signature_pickup_embed(role_cog)
 
         await RoleCog.load_role_views(role_cog, table="signature_views")
 
+        role_cog.bot.fetch_channel.assert_awaited_once_with(221)
         assert len(stored_message.edits) == 1
         edit = stored_message.edits[0]
         assert isinstance(edit["embed"], discord.Embed)

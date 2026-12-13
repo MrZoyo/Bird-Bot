@@ -656,10 +656,13 @@ class ShopDatabaseManager(BaseDatabaseManager):
         message_id: int,
         date_str: str,
     ) -> bool:
-        """Create a checkin embed record, replacing same channel/date rows."""
-        async with self._get_persistent_connection_lock():
-            db = await self._get_persistent_connection()
-            try:
+        """Keep one active panel per channel, including across day boundaries."""
+        try:
+            async with self.write_transaction() as db:
+                await self._execute_on_connection(db, '''
+                    UPDATE shop_checkin_embeds SET is_active = 0
+                    WHERE channel_id = ? AND is_active = 1
+                ''', (channel_id,))
                 await self._execute_on_connection(db, '''
                     DELETE FROM shop_checkin_embeds
                     WHERE channel_id = ? AND created_date = ?
@@ -672,12 +675,10 @@ class ShopDatabaseManager(BaseDatabaseManager):
                     )
                     VALUES (?, ?, ?, 1, 0)
                 ''', (channel_id, message_id, date_str))
-                await db.commit()
-                return True
-            except Exception as e:
-                await db.rollback()
-                logging.error(f"Error creating checkin embed record: {e}")
-                return False
+            return True
+        except Exception as e:
+            logging.error(f"Error creating checkin embed record: {e}")
+            return False
 
     async def get_active_checkin_embeds(self) -> List[Dict[str, Any]]:
         """Get all active checkin embeds."""

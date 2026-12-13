@@ -19,3 +19,5 @@ voice_stats_total_people_value: '{count} people'
 voice_stats_total_channels_title: Total Active Channels
 voice_stats_total_channels_value: '{count} channels'
 error_generic: 'An error occurred: {error}'
+uncategorized: 未分类
+log_range: 请输入 1 到 1000 之间的日志行数。

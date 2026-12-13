@@ -69,6 +69,7 @@ messages:
   fix_room_not_found: ❌ {user_mention} 的私人房间未找到，请先检查房间状态。
   fix_invalid_days: ❌ 请输入大于 0 的天数。
   error_room_limit_reached: ❌ 私人房间名额已满
+  error_quote_failed: ❌ 暂时无法计算私人房间价格，请稍后重试。
   error_no_category: ❌ 私人房间系统未初始化，请联系管理员。
   error_insufficient_balance: ❌ 积分不足，无法购买私人房间。
   error_already_owns: ❌ 您已拥有一个私人房间，无法同时拥有多个。

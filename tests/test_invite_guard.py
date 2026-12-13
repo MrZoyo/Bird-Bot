@@ -407,6 +407,13 @@ def test_admin_channel_access_whitelists_invite_creator(monkeypatch):
         summary = await cog.run_cleanup(now=NOW, settings=_settings())
 
         assert summary.skipped_whitelist == 1
+        bot.admin_channel = None
+        summary = await cog.run_cleanup(now=NOW, settings=_settings())
+        assert summary.failed == 1
+        guild.members.clear()
+        with patch.object(guild, "fetch_member", side_effect=_http_exception()):
+            summary = await cog.run_cleanup(now=NOW, settings=_settings())
+        assert summary.failed == 1
         assert summary.deleted == 0
         assert old.deleted_reasons == []
 

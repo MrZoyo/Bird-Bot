@@ -20,6 +20,7 @@ CHECKSTATUS_TEXT = {
     "checkstatus.current_channel_name_message": "Channel",
     "checkstatus.current_channel_members_message": "Members",
     "checkstatus.error_generic": "error {error}",
+    "checkstatus.uncategorized": "Other",
     "checkstatus.voice_stats_title": "Voice Stats",
     "checkstatus.voice_stats_category_value": "people={people}; channels={channels}",
     "checkstatus.voice_stats_total_people_title": "Total People",
@@ -111,6 +112,13 @@ def test_where_is_sends_voice_link_embed_and_join_button(monkeypatch):
         cog = object.__new__(CheckStatusCog)
         cog.bot = SimpleNamespace()
 
+        channel.permissions_for = lambda user: SimpleNamespace(view_channel=user == interaction.user)
+        hidden = FakeInteraction(events=[], user=SimpleNamespace(id=2))
+        await cog.where_is_context_menu(hidden, member)
+        result = hidden.followup.messages[0]
+        assert result["content"] == "Target not found" and result["ephemeral"]
+        assert result["embed"] is None and result["view"] is None
+
         await cog._send_where_is(interaction, member)
 
         assert events == [
@@ -136,11 +144,12 @@ def test_check_voice_status_counts_active_categories(monkeypatch):
                 SimpleNamespace(category=gaming, members=[object(), object()]),
                 SimpleNamespace(category=gaming, members=[]),
                 SimpleNamespace(category=quiet, members=[object()]),
+                SimpleNamespace(category=None, members=[object()]),
             ],
         )
         cog = object.__new__(CheckStatusCog)
-        cog.bot = SimpleNamespace(guilds=[guild])
         interaction = FakeInteraction(events=events)
+        interaction.guild = guild
 
         await CheckStatusCog.check_voice_status.callback(cog, interaction)
 
@@ -153,8 +162,9 @@ def test_check_voice_status_counts_active_categories(monkeypatch):
         assert embed.fields[0].value == "people=2; channels=1"
         assert embed.fields[1].name == "Quiet"
         assert embed.fields[1].value == "people=1; channels=1"
-        assert embed.fields[-2].value == "3"
-        assert embed.fields[-1].value == "2"
+        assert embed.fields[2].name == "Other"
+        assert embed.fields[-2].value == "4"
+        assert embed.fields[-1].value == "3"
 
     asyncio.run(scenario())
 

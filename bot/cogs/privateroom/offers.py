@@ -23,8 +23,11 @@ def booster_hours(conf: dict) -> float:
 
 def room_price(conf: dict, hours: float, booster: bool) -> RoomPrice:
     bonus = booster_hours(conf) if booster else 0
-    discount = min(100, (hours + bonus) / conf['voice_hours_threshold'] * 100)
-    cost = int(conf['points_cost'] * (1 - discount / 100))
+    # Voice time is recorded in whole seconds. Floor the final points charge once.
+    threshold = round(conf['voice_hours_threshold'] * 3600)
+    credited = min(threshold, round(hours * 3600) + round(bonus * 3600))
+    discount = credited * 100 / threshold
+    cost = conf['points_cost'] * (threshold - credited) // threshold
     return RoomPrice(hours, discount, discount, cost, booster, bonus)
 
 

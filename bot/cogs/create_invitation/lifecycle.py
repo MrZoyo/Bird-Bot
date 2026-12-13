@@ -171,7 +171,8 @@ class InvitationLifecycle:
             if row:
                 await self.db.end(row['id'], 'room_deleted')
                 await self.sync_room(channel_id, voice_channel=voice_channel)
-        await self.refresh_boards()
+        if row:
+            await self.refresh_boards()
 
     async def reconcile(self):
         recovered = False

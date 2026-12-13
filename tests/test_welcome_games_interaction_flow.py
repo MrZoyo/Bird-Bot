@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import AsyncMock
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ SPYMODE_TEXT = {
     "spymode.random_button_label": "Random",
     "spymode.result_button_label": "Result",
     "spymode.spymode_wrong_channel_message": "wrong channel",
+    "spymode.dm_failed": "retry",
     "spymode.full_team_message": "full",
     "spymode.spymode_wrong_user_message": "wrong user",
     "spymode.spymode_wrong_start_message": "wrong start",
@@ -87,7 +89,7 @@ class FakeEditableMessage:
         self.events = events
 
     async def edit(self, *, embed=None, view=None, **kwargs):
-        self.events.append(("message_edit", embed.title))
+        self.events.append(("message_edit", embed.title if embed else None))
 
 
 @dataclass
@@ -138,7 +140,11 @@ def test_welcome_dm_builds_embed_and_member_count_view(monkeypatch):
             send=send,
         )
 
-        await cog.send_welcome_dm(member)
+        cog.welcome_channel_id = 777
+        cog.bot.get_channel = guild.get_channel
+        cog.send_welcome = AsyncMock(side_effect=TimeoutError)
+        await cog.on_member_join(member)
+        cog.send_welcome.assert_awaited_once()
 
         assert len(sent_messages) == 1
         embed = sent_messages[0]["embed"]
@@ -179,12 +185,19 @@ def test_spymode_join_buttons_then_random_button_send_spy_dms(monkeypatch):
             FakeInteraction(user=red_user, message=message, events=events),
             view.children[1],
         )
-        await view.random_spy(
-            FakeInteraction(user=command_user, message=message, events=events),
-            view.children[2],
-        )
+        host = FakeInteraction(user=command_user, message=message, events=events)
+        await view.join_red_team(host, view.children[1])
+        assert events[-1] == ("followup", "full")
 
-        assert [event[0] for event in events] == ["defer", "message_edit"] * 3
+        original_send = command_user.send
+        command_user.send = AsyncMock(side_effect=TimeoutError)
+        await view.random_spy(host, view.children[2])
+        assert ("followup", "retry") in events and not view.started
+        assert len(red_user.dms) == 1
+        command_user.send = original_send
+        await view.random_spy(host, view.children[2])
+        assert view.started and len(red_user.dms) == 1
+        assert events[-1] == ("message_edit", "Started 12345")
         assert view.blue_team == [command_user]
         assert view.red_team == [red_user]
         assert view.spies == [command_user, red_user]
@@ -199,6 +212,7 @@ def test_spymode_join_buttons_then_random_button_send_spy_dms(monkeypatch):
 
 def test_dnd_roll_command_returns_deterministic_result_table(monkeypatch):
     async def scenario():
+        monkeypatch.setattr(dnd_cog, "t", lambda key: key)
         rolls = iter([2, 3])
         monkeypatch.setattr(dnd_cog.random, "randint", lambda low, high: next(rolls))
         events = []
@@ -213,5 +227,9 @@ def test_dnd_roll_command_returns_deterministic_result_table(monkeypatch):
         (action, content), = events
         assert action == "response"
         assert "1|6|+2d6:2+3=5,+1" in content.replace(" ", "")
+
+        for expression, repeats in (("2d1oops+3", 1), ("51#2d6", 1), ("2d6", 51)):
+            await DnDCog.dnd_roll.callback(cog, interaction, expression, repeats)
+            assert events[-1] == ("response", "dnd.invalid")
 
     asyncio.run(scenario())

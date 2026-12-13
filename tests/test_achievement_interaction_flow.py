@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock
 import discord
 
 from bot.cogs.achievement import AchievementCog, views as achievement_views
+from bot.utils.achievement_db import AchievementDatabaseManager
+from bot.utils.shop_db import ShopDatabaseManager
 from bot.cogs.achievement.views import (
     AchievementRefreshView,
     ConfirmationView,
@@ -150,7 +152,8 @@ def test_confirmation_button_applies_changes_logs_then_edits_original(monkeypatc
         )
         interaction = FakeInteraction(user=SimpleNamespace(id=999), events=events)
 
-        await view.children[0].callback(interaction)
+        await asyncio.gather(view.confirm.callback(interaction), view.confirm.callback(FakeInteraction(events=[])))
+        assert view.is_finished()
 
         expected_changes = {
             "message_count": 3,
@@ -163,6 +166,11 @@ def test_confirmation_button_applies_changes_logs_then_edits_original(monkeypatc
             ("db_log", 999, 555, "increase", expected_changes),
             ("edit_original", "**Operation increase complete!**"),
         ]
+        events.clear()
+        cancelled = ConfirmationView(bot, 555, 2, 3, 120, "increase", db)
+        await cancelled.cancel.callback(interaction)
+        await cancelled.confirm.callback(interaction)
+        assert events == [("response_edit", None), ("defer", False)]
 
     asyncio.run(scenario())
 
@@ -291,7 +299,7 @@ def test_confirmation_timeout_edits_message_when_present(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_rank_is_the_only_ranking_command_and_keeps_monthly_all_button(monkeypatch):
+def test_rank_is_the_only_ranking_command_and_keeps_monthly_all_button(monkeypatch, tmp_path):
     async def scenario():
         _install_achievement_config(monkeypatch)
         cog = AchievementCog.__new__(AchievementCog)
@@ -300,22 +308,38 @@ def test_rank_is_the_only_ranking_command_and_keeps_monthly_all_button(monkeypat
         assert [(p.name, p.required) for p in commands["rank"].parameters] == [("date", False)]
 
         cog.hidden_achievement_types = set()
-        cog.achievement_config = {"achievements_ranking": [{"type": "time_spent", "name": "Voice Time"}]}
+        cog.achievement_config = {"achievements_ranking": [
+            {"type": "time_spent", "name": "Voice Time"},
+            {"type": "checkin_sum", "name": "Checkins"},
+            {"type": "checkin_combo", "name": "Checkin Streak"},
+        ]}
         cog.bot = FakeBot(cog)
         cog.bot.user = SimpleNamespace(avatar=None)
-        fetch = AsyncMock(return_value={"time_spent": [(101, 900)]})
-        cog.db = SimpleNamespace(get_all_monthly_leaderboards=fetch)
+        path = str(tmp_path / "rank.db")
+        cog.db = AchievementDatabaseManager(path)
+        shop = ShopDatabaseManager(path)
         interaction = FakeInteraction(events=[])
         interaction.followup = SimpleNamespace(send=AsyncMock())
-        await commands["rank"].callback(cog, interaction, date="2026-04")
-        fetch.assert_awaited_once_with("2026", "04", ["time_spent"], 40)
+        try:
+            await shop.initialize_database()
+            await cog.db.initialize_database()
+            assert await shop.add_makeup_record(101, "2026-04-04")
+            assert await cog.db.update_monthly_achievement_count(101, "time_spent", 900, 2026, 4)
+            await commands["rank"].callback(cog, interaction, date="2026-04")
+        finally:
+            await shop.close()
+            await cog.db.close()
 
         view = interaction.followup.send.await_args.kwargs["view"]
         click = FakeInteraction(events=[])
         await view.all_button.callback(click)
         embed = click.original_edits[0]["embed"]
         assert embed.title == "Rankings (2026-04)"
-        assert "<@101> - 15" in embed.fields[0].value
+        assert [(field.name, field.value.strip()) for field in embed.fields] == [
+            ("Voice Time", "1. <@101> - 15"),
+            ("Checkins", "1. <@101> - 1"),
+            ("Checkin Streak", "1. <@101> - 1"),
+        ]
 
     asyncio.run(scenario())
 

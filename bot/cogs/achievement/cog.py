@@ -318,8 +318,7 @@ class AchievementCog(commands.Cog):
             # Get all-time rankings
             return await self.db.get_all_leaderboards(achievement_types, 40)
         else:
-            # Get monthly rankings  
-            return await self.db.get_all_monthly_leaderboards(year, month, achievement_types, 40)
+            return await self.db.get_all_monthly_leaderboards(int(year), int(month), achievement_types, 40)
 
 
     @app_commands.command(

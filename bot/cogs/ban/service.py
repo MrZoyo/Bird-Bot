@@ -130,8 +130,8 @@ class Moderation:
 
     async def mute(self, guild, user, reason, duration, period):
         deadline = discord.utils.utcnow() + period
-        await self.send_mute_dm(user, guild, reason, duration, deadline)
         await user.timeout(deadline, reason=reason)
+        await self.send_mute_dm(user, guild, reason, duration, deadline)
         return deadline
 
     async def send_ban_notification(self, user: discord.User, reason: str, duration: str | None = None,

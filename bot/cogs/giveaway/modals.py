@@ -2,7 +2,6 @@ import datetime
 import logging
 import random
 import re
-import string
 from dataclasses import dataclass
 
 import discord
@@ -502,7 +501,7 @@ class GiveawayDraftView(ui.View):
     async def generate_giveaway_id(self):
         existing_ids = {str(giveaway_id) for giveaway_id in await self.db.fetch_all_giveaway_ids()}
         while True:
-            giveaway_id = ''.join(random.choices(string.digits, k=10))
+            giveaway_id = str(random.randrange(10**9, 10**10))
             if giveaway_id not in existing_ids:
                 return giveaway_id
 

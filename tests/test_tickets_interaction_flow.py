@@ -6,7 +6,7 @@ import discord
 import pytest
 
 from bot.cogs.tickets.cog import TicketsCog
-from bot.cogs.tickets.modals import AddUserModal, CloseTicketModal, TicketConfirmModal
+from bot.cogs.tickets.modals import AddUserModal, CloseTicketModal
 from bot.cogs.tickets.views import TicketCreateView, TicketThreadView
 from bot.utils import config
 from bot.utils.i18n import t
@@ -98,9 +98,18 @@ def test_ticket_create_panel_pairs_each_type_with_right_side_button(tickets):
         assert section["accessory"]["custom_id"] == f"create_ticket_type-{index}"
 
 
-async def confirm_ticket(h):
+async def confirm_ticket(h, *, revoke=None):
     interaction = h.interaction()
-    modal = TicketConfirmModal(h.cog, "support", h.cog.ticket_types["support"])
+    panel = TicketCreateView(h.cog, h.cog.ticket_types)
+    interaction.response.send_modal = AsyncMock()
+    await panel.create_ticket_callback(interaction, "support")
+    modal = interaction.response.send_modal.await_args.args[0]
+    if revoke:
+        data = h.cog.ticket_types["support"].copy()
+        data["admin_users"] = [uid for uid in data["admin_users"] if uid != revoke]
+        assert await h.db.upsert_ticket_type("support", data)
+        await h.cog._refresh_ticket_types()
+        assert revoke not in h.cog.ticket_types["support"]["admin_users"]
     modal.confirm_input._value = "yes"
     await modal.on_submit(interaction)
     return interaction
@@ -110,7 +119,10 @@ def test_confirmation_creates_ticket_before_logging_and_notifying(tickets):
     async def scenario():
         h = await tickets(existing=False)
         h.cog.conf["admin_users"] = [456]  # The same admin is also configured for this type.
-        interaction = await confirm_ticket(h)
+        h.cog.ticket_types["support"]["admin_users"].append(701)
+        interaction = await confirm_ticket(h, revoke=701)
+        assert h.thread.add_user.await_args_list == [call(h.users[123]), call(h.users[456])]
+        h.users[701].send.assert_not_awaited()
         assert h.events[0:2] == ["defer", "create"]
         assert h.parent.create_thread.await_args.kwargs["type"] == discord.ChannelType.private_thread
         assert h.thread.send.await_args.kwargs["view"].thread_id == 700

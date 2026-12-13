@@ -18,11 +18,10 @@ async def _ticket_thread(interaction: discord.Interaction, thread_id: int) -> di
 
 
 class TicketConfirmModal(discord.ui.Modal):
-    def __init__(self, cog, type_name: str, type_data: dict):
+    def __init__(self, cog, type_name: str):
         super().__init__(title=t('tickets.messages.ticket_modal_confirm_title').format(type_name=type_name))
         self.cog = cog
         self.type_name = type_name
-        self.type_data = type_data
 
         self.confirm_input = add_labeled_text_input(
             self,
@@ -44,7 +43,7 @@ class TicketConfirmModal(discord.ui.Modal):
         await interaction.response.defer(ephemeral=True)
 
         # Create the ticket thread
-        await self.cog.service.create(interaction, self.type_name, self.type_data)
+        await self.cog.service.create(interaction, self.type_name)
 
 
 class AddUserModal(discord.ui.Modal):

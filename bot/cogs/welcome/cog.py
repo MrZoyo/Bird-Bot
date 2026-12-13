@@ -126,16 +126,10 @@ class WelcomeCog(commands.Cog):
     async def on_member_join(self, member):
         channel = self.bot.get_channel(self.welcome_channel_id)
         if channel:
-            # Get the member count for the welcome message
-            member_count = member.guild.member_count
-            avatar_bytes = await self.download_avatar(member.display_avatar.url)
-            welcome_image = self.create_welcome_image(member.name, member_count, avatar_bytes)
-            discord_file = discord.File(fp=welcome_image, filename='welcome_image.png')
-            # Send the welcome message with text and the welcome image
-            welcome_message = self.welcome_text.format(member=member)
-            await channel.send(content=welcome_message.format(member=member), file=discord_file)
-
-        # Send the welcome DM
+            try:
+                await self.send_welcome(member, channel, member.guild.member_count)
+            except Exception:
+                logging.exception("Could not post welcome image for %s", fmt_user(member))
         await self.send_welcome_dm(member)
 
     @app_commands.command(
@@ -158,11 +152,11 @@ class WelcomeCog(commands.Cog):
     async def test_welcome(self, interaction: discord.Interaction, member: discord.Member = None,
                            member_number: int = None):
         """Send a test welcome message using the slash command interface."""
+        is_admin_channel = interaction.channel_id == self.main_config.get("admin_channel_id")
         if interaction.channel_id != self.welcome_channel_id and not await check_channel_validity(interaction):
-            await interaction.response.send_message("This command can only be used in the welcome channel or admin channel.",
-                                                    ephemeral=True)
             return
 
+        await interaction.response.defer(ephemeral=True)
         member = member or interaction.user
         member_number = member_number or member.guild.member_count  # Use the provided member number or the actual member count
 
@@ -172,7 +166,7 @@ class WelcomeCog(commands.Cog):
         # Only send DM if:
         # 1. Member is the command user themselves, or
         # 2. Command is used in admin channel
-        if member == interaction.user or await check_channel_validity(interaction):
+        if member == interaction.user or is_admin_channel:
             await self.send_welcome_dm(member)
             logging.info("Test welcome message and DM sent to %s", fmt_user(member))
         else:
@@ -182,7 +176,7 @@ class WelcomeCog(commands.Cog):
             )
 
         await interaction.followup.send(
-            f"Test welcome message {'and DM ' if member == interaction.user or await check_channel_validity(interaction) else ''}sent for {member.mention}",
+            f"Test welcome message {'and DM ' if member == interaction.user or is_admin_channel else ''}sent for {member.mention}",
             ephemeral=True
         )
 
@@ -193,13 +187,11 @@ class WelcomeCog(commands.Cog):
             return
 
         avatar_bytes = await self.download_avatar(member.display_avatar.url)
-        welcome_image = self.create_welcome_image(member.display_name, member_number, avatar_bytes)
+        welcome_image = self.create_welcome_image(member.display_name if interaction else member.name, member_number, avatar_bytes)
         discord_file = discord.File(fp=welcome_image, filename='welcome_image.png')
         welcome_message = self.welcome_text.format(member=member)
 
         if interaction:
-            # First, defer the response without any content
-            await interaction.response.defer(ephemeral=True)
             # Then send a followup message with the content and the file
             await interaction.followup.send(content=welcome_message, files=[discord_file])
         else:

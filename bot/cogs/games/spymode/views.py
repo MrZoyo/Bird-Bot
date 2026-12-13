@@ -1,3 +1,4 @@
+import asyncio
 import random
 
 import discord
@@ -54,75 +55,63 @@ class SpyModeView(discord.ui.View):
         self.command_user = command_user
         self.voice_channel = voice_channel
         self.game_id = game_id
-        self.interaction_count = 0
+        self.started = False
+        self.delivered = set()
+        self.start_lock = asyncio.Lock()
 
         self.add_item(JoinBlueTeamButton(self))
         self.add_item(JoinRedTeamButton(self))
         self.add_item(RandomSpyButton(self))
 
     async def join_blue_team(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-
-        if interaction.user.voice is None or interaction.user.voice.channel != self.voice_channel:
-            await interaction.followup.send(t('spymode.spymode_wrong_channel_message'), ephemeral=True)
-            return
-
-        if len(self.blue_team) > self.team_size:
-            await interaction.followup.send(t('spymode.full_team_message'), ephemeral=True)
-            return
-
-        if interaction.user in self.blue_team:
-            self.blue_team.remove(interaction.user)
-            await self.update_embed(interaction)
-            return
-
-        if interaction.user not in self.blue_team:
-            if interaction.user in self.red_team:
-                self.red_team.remove(interaction.user)
-            self.blue_team.append(interaction.user)
-            await self.update_embed(interaction)
+        await self._join(interaction, self.blue_team, self.red_team)
 
     async def join_red_team(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
+        await self._join(interaction, self.red_team, self.blue_team)
 
-        if interaction.user.voice is None or interaction.user.voice.channel != self.voice_channel:
+    async def _join(self, interaction, team, other):
+        await interaction.response.defer()
+        user = interaction.user
+        if self.spies:
+            return
+        if user in team:
+            team.remove(user)
+        elif user.voice is None or user.voice.channel != self.voice_channel:
             await interaction.followup.send(t('spymode.spymode_wrong_channel_message'), ephemeral=True)
             return
-
-        if len(self.red_team) > self.team_size:
+        elif len(team) >= self.team_size:
             await interaction.followup.send(t('spymode.full_team_message'), ephemeral=True)
             return
-
-        if interaction.user in self.red_team:
-            self.red_team.remove(interaction.user)
-            await self.update_embed(interaction)
-            return
-
-        if interaction.user not in self.red_team:
-            if interaction.user in self.blue_team:
-                self.blue_team.remove(interaction.user)
-            self.red_team.append(interaction.user)
-            await self.update_embed(interaction)
+        else:
+            if user in other:
+                other.remove(user)
+            team.append(user)
+        await self.update_embed(interaction)
 
     async def random_spy(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
-        if self.interaction_count == 0:
-            if interaction.user != self.command_user:
-                await interaction.followup.send(t('spymode.spymode_wrong_user_message'), ephemeral=True)
-                return
+        if interaction.user != self.command_user:
+            await interaction.followup.send(t('spymode.spymode_wrong_user_message'), ephemeral=True)
+            return
+        if self.start_lock.locked() or self.is_finished():
+            return
+        async with self.start_lock:
+            await self._advance(interaction, button)
 
-            if (len(self.blue_team) != self.team_size) or (len(self.red_team) != self.team_size):
+    async def _advance(self, interaction, button):
+        if not self.started:
+            if len(self.blue_team) != self.team_size or len(self.red_team) != self.team_size:
                 await interaction.followup.send(t('spymode.spymode_wrong_start_message'), ephemeral=True)
                 return
-
-            self.interaction_count += 1
-            button.label = t('spymode.result_button_label')
             for child in self.children:
                 if child != button:
                     child.disabled = True
+            if not await self.randomize_spies():
+                await interaction.followup.send(t('spymode.dm_failed'), ephemeral=True)
+                await interaction.message.edit(view=self)
+                return
 
-            await self.randomize_spies()
-
+            button.label = t('spymode.result_button_label')
             embed = discord.Embed(
                 title=t('spymode.spymode_embed_start_title', game_id=self.game_id),
                 color=discord.Color.orange(),
@@ -147,13 +136,8 @@ class SpyModeView(discord.ui.View):
             embed.set_footer(text=t('spymode.spymode_embed_footer'))
             await interaction.message.edit(embed=embed, view=self)
 
-        elif self.interaction_count == 1:
-            if interaction.user != self.command_user:
-                await interaction.followup.send(t('spymode.spymode_wrong_user_message'), ephemeral=True)
-                return
-
-            button.disabled = True
-
+            self.started = True
+        else:
             embed = discord.Embed(
                 title=t('spymode.spymode_embed_end_title', game_id=self.game_id),
                 color=discord.Color.red(),
@@ -187,7 +171,8 @@ class SpyModeView(discord.ui.View):
                 inline=True,
             )
             embed.set_footer(text=t('spymode.spymode_embed_footer'))
-            await interaction.message.edit(embed=embed, view=self)
+            await interaction.message.edit(embed=embed, view=None)
+            self.stop()
 
     async def update_embed(self, interaction: discord.Interaction):
         embed = discord.Embed(
@@ -215,10 +200,8 @@ class SpyModeView(discord.ui.View):
         await interaction.message.edit(embed=embed, view=self)
 
     async def randomize_spies(self):
-        spies_blue = random.sample(self.blue_team, min(len(self.blue_team), self.spy))
-        spies_red = random.sample(self.red_team, min(len(self.red_team), self.spy))
-
-        self.spies = spies_blue + spies_red
+        if not self.spies:
+            self.spies = random.sample(self.blue_team, self.spy) + random.sample(self.red_team, self.spy)
 
         embed = discord.Embed(
             title=t('spymode.spymode_embed_saved_title', game_id=self.game_id),
@@ -245,7 +228,11 @@ class SpyModeView(discord.ui.View):
         spy_msg = t('spymode.you_are_spy')
         not_spy_msg = t('spymode.you_are_not_spy')
         for user in self.blue_team + self.red_team:
-            if user in spies_blue or user in spies_red:
-                await user.send(spy_msg, embed=embed)
-            else:
-                await user.send(not_spy_msg, embed=embed)
+            if user.id in self.delivered:
+                continue
+            try:
+                await user.send(spy_msg if user in self.spies else not_spy_msg, embed=embed)
+            except (discord.HTTPException, OSError):
+                continue
+            self.delivered.add(user.id)
+        return len(self.delivered) == self.team_size * 2

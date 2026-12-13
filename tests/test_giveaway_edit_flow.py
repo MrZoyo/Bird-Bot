@@ -121,7 +121,7 @@ def test_save_preserves_participants_and_new_joins_use_new_limits(tmp_path, monk
         old = interaction(101)
         await panel.participate(old)
         assert checked == []
-        assert old.response.messages[0]['ephemeral'] is True
+        assert old.followup.messages[0]['ephemeral'] is True
         await panel.participate(interaction(404))
         assert checked == [404]
         assert not await cog.db.is_participant(1, 404)

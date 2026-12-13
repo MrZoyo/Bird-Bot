@@ -4,7 +4,7 @@ import discord
 from discord.ui import Button
 
 from bot.cogs.create_invitation.full_message import update_invitation_message_to_full
-from bot.utils import config
+from bot.utils import config, fmt_channel
 from bot.utils.i18n import t
 
 
@@ -132,69 +132,28 @@ class RoomControlPanelView(discord.ui.View):
         self.add_item(self.soundboard_button)
 
     async def unlock_callback(self, interaction: discord.Interaction):
-        """解锁按钮 - 设置房间为公开"""
-        await interaction.response.defer(ephemeral=True)
-
-        try:
-            # 检查用户是否在语音频道内
-            if not interaction.user.voice or interaction.user.voice.channel.id != self.voice_channel_id:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.not_in_voice'), ephemeral=True)
-                return
-
-            # 获取语音频道
-            voice_channel = self.bot.get_channel(self.voice_channel_id)
-            if not voice_channel:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.channel_not_found'), ephemeral=True)
-                return
-
-            # 设置权限
-            try:
-                await voice_channel.set_permissions(
-                    voice_channel.guild.default_role,
-                    connect=True
-                )
-            except discord.Forbidden:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.permission_error'), ephemeral=True)
-                return
-            except discord.HTTPException:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.http_error'), ephemeral=True)
-                return
-
-            # 更新数据库
-            await self.db.set_room_type(self.voice_channel_id, 'public')
-
-            # 更新room_type并刷新embed
-            self.room_type = "public"
-            await self.update_panel_embed(interaction.message)
-
-            await interaction.followup.send(t('voicechannel.control_panel.messages.unlock_success'), ephemeral=True)
-
-        except Exception as e:
-            logging.error(f"Error in unlock_callback: {e}", exc_info=True)
-            await interaction.followup.send(t('voicechannel.control_panel.messages.unknown_error'), ephemeral=True)
+        await self._set_room_access(interaction, public=True)
 
     async def lock_callback(self, interaction: discord.Interaction):
-        """上锁按钮 - 设置房间为私密"""
-        await interaction.response.defer(ephemeral=True)
+        await self._set_room_access(interaction, public=False)
 
+    async def _set_room_access(self, interaction: discord.Interaction, *, public: bool):
+        await interaction.response.defer(ephemeral=True)
         try:
-            # 检查用户是否在语音频道内
             if not interaction.user.voice or interaction.user.voice.channel.id != self.voice_channel_id:
                 await interaction.followup.send(t('voicechannel.control_panel.messages.not_in_voice'), ephemeral=True)
                 return
 
-            # 获取语音频道
             voice_channel = self.bot.get_channel(self.voice_channel_id)
             if not voice_channel:
                 await interaction.followup.send(t('voicechannel.control_panel.messages.channel_not_found'), ephemeral=True)
                 return
 
-            # 设置权限
+            role = voice_channel.guild.default_role
+            overwrite = voice_channel.overwrites_for(role)
+            overwrite.update(connect=public)
             try:
-                await voice_channel.set_permissions(
-                    voice_channel.guild.default_role,
-                    connect=False
-                )
+                await voice_channel.set_permissions(role, overwrite=overwrite)
             except discord.Forbidden:
                 await interaction.followup.send(t('voicechannel.control_panel.messages.permission_error'), ephemeral=True)
                 return
@@ -202,17 +161,15 @@ class RoomControlPanelView(discord.ui.View):
                 await interaction.followup.send(t('voicechannel.control_panel.messages.http_error'), ephemeral=True)
                 return
 
-            # 更新数据库
-            await self.db.set_room_type(self.voice_channel_id, 'private')
-
-            # 更新room_type并刷新embed
-            self.room_type = "private"
+            room_type = 'public' if public else 'private'
+            await self.db.set_room_type(self.voice_channel_id, room_type)
+            self.room_type = room_type
             await self.update_panel_embed(interaction.message)
-
-            await interaction.followup.send(t('voicechannel.control_panel.messages.lock_success'), ephemeral=True)
-
-        except Exception as e:
-            logging.error(f"Error in lock_callback: {e}", exc_info=True)
+            feedback = (t('voicechannel.control_panel.messages.unlock_success') if public
+                        else t('voicechannel.control_panel.messages.lock_success'))
+            await interaction.followup.send(feedback, ephemeral=True)
+        except Exception:
+            logging.exception("Error updating room access for %s", fmt_channel(self.voice_channel_id))
             await interaction.followup.send(t('voicechannel.control_panel.messages.unknown_error'), ephemeral=True)
 
     async def full_callback(self, interaction: discord.Interaction):

@@ -59,7 +59,8 @@ def test_giveaway_record_participants_winners_and_views(tmp_path):
             ("1", "303", "404")
         ]
 
-        await db.update_giveaway_winners(1, [202])
+        assert await db.update_giveaway_winners(1, [202])
+        assert not await db.update_giveaway_winners(1, [101])
         assert await db.fetch_winner_ids(1) == [202]
         assert (await db.fetch_giveaway(1))["is_end"] == 1
 

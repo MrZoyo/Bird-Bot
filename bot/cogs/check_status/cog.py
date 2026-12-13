@@ -1,14 +1,13 @@
 import asyncio
 import io
 import logging
-import os
 import re
-import tempfile
+import threading
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import discord
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from discord.app_commands import locale_str
 from discord.ext import commands, tasks
 
@@ -18,6 +17,80 @@ from bot.utils.paths import resolve_project_path_string
 from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 
 from .views import MemberPositionView
+
+
+def _voice_counts(guild):
+    counts = defaultdict(lambda: {"people": 0, "channels": 0})
+    for channel in guild.voice_channels:
+        if people := len(channel.members):
+            category = channel.category.name if channel.category else t("checkstatus.uncategorized")
+            counts[category]["people"] += people
+            counts[category]["channels"] += 1
+    return counts, sum(c["people"] for c in counts.values()), sum(c["channels"] for c in counts.values())
+
+
+def _log_tail(path, lines):
+    chunks = []
+    with open(path, "rb") as stream:
+        pos = stream.seek(0, 2)
+        remaining = lines
+        while pos and remaining >= 0:
+            size = min(pos, 8192)
+            pos -= size
+            stream.seek(pos)
+            chunk = stream.read(size)
+            chunks.append(chunk)
+            remaining -= chunk.count(b"\n")
+    return b"".join(b"".join(reversed(chunks)).splitlines(keepends=True)[-lines:]).decode(errors="replace")
+
+
+_plot_lock = threading.Lock()
+
+
+def _render_charts(rows, mode, date):
+    # Matplotlib shares caches between figures. Serialize rendering off the event loop.
+    with _plot_lock:
+        timestamps = [datetime.strptime(row[0], '%Y-%m-%d %H:%M:%S') for row in rows]
+        charts = []
+        for column, label, color in ((1, "People", "#4c78a8"), (2, "Rooms", "#72b7b2")):
+            figure = Figure(figsize=(10, 5))
+            axis = figure.subplots()
+            values = [row[column] for row in rows]
+            if mode == "day":
+                peak = max(values)
+                when = timestamps[values.index(peak)]
+                axis.plot(timestamps, values, color=color, marker="o", markersize=4, label=label)
+                axis.scatter([when], [peak], color="red", zorder=5, label=f"Peak {peak}")
+                axis.annotate(str(peak), (when, peak), ha="center", va="bottom")
+                axis.set(title=f"Voice {label.lower()} (max {peak} at {when:%H:%M})", xlabel="Time")
+                axis.tick_params(axis="x", labelrotation=45)
+            else:
+                daily = mode == "month"
+                peaks = defaultdict(int)
+                for stamp, value in zip(timestamps, values):
+                    key = stamp.strftime("%Y-%m-%d" if daily else "%m")
+                    peaks[key] = max(peaks[key], value)
+                keys = sorted(peaks)
+                period = "Daily" if daily else "Monthly"
+                series = [peaks[key] for key in keys]
+                if daily:
+                    axis.plot(keys, series, color=color, marker="o", label=f"Daily peak {label.lower()}")
+                    axis.scatter(keys, series, color="red", zorder=5)
+                    axis.tick_params(axis="x", labelrotation=45)
+                else:
+                    axis.bar(keys, series, color=color, label=f"Monthly peak {label.lower()}")
+                for index, value in enumerate(series):
+                    axis.annotate(str(value), (index, value), ha="center", va="bottom")
+                axis.set(title=f"{date} {period.lower()} voice peaks ({label.lower()})",
+                         xlabel="Day" if daily else "Month")
+            axis.set_ylabel(label)
+            axis.grid(axis="y", alpha=0.3)
+            axis.legend()
+            buf = io.BytesIO()
+            figure.savefig(buf, format="png", bbox_inches="tight")
+            buf.seek(0)
+            charts.append(buf)
+        return charts
 
 
 class CheckStatusCog(commands.Cog):
@@ -30,6 +103,7 @@ class CheckStatusCog(commands.Cog):
         )
 
         main_config = config.get_config('main')
+        self.guild_id = int(main_config["guild_id"])
         self.db_path = resolve_project_path_string(main_config['db_path'])
         self.db = CheckStatusDatabaseManager(self.db_path)
         self.logging_file = resolve_project_path_string(main_config['logging_file'])
@@ -55,20 +129,10 @@ class CheckStatusCog(commands.Cog):
     async def check_voice_status_task(self):
         """Record voice-channel occupancy every 10 minutes."""
         try:
-            category_counts = {}
-            total_people = 0
-            total_channels = 0
-            for guild in self.bot.guilds:
-                for channel in guild.voice_channels:
-                    if channel.category is not None:
-                        if channel.category.name not in category_counts:
-                            category_counts[channel.category.name] = {'people': 0, 'channels': 0}
-                        category_counts[channel.category.name]['people'] += len(channel.members)
-                        if len(channel.members) > 0:
-                            category_counts[channel.category.name]['channels'] += 1
-                            total_channels += 1
-                        total_people += len(channel.members)
-            category_counts = {k: v for k, v in category_counts.items() if v['people'] > 0 or v['channels'] > 0}
+            guild = self.bot.get_guild(self.guild_id)
+            if guild is None or guild.unavailable:
+                return
+            _, total_people, total_channels = _voice_counts(guild)
 
             await self.db.record_status(
                 datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
@@ -125,140 +189,7 @@ class CheckStatusCog(commands.Cog):
                 )
                 return
 
-            timestamps = [datetime.strptime(row[0], '%Y-%m-%d %H:%M:%S') for row in rows]
-            people_counts = [row[1] for row in rows]
-            channel_counts = [row[2] for row in rows]
-
-            def save_fig():
-                buf = io.BytesIO()
-                plt.savefig(buf, format='png', bbox_inches='tight')
-                buf.seek(0)
-                plt.close()
-                return buf
-
-            def offset_y(y: float) -> float:
-                return y + max(0.02, y * 0.001)
-
-            # matplotlib titles / axis labels remain in English; extracting them
-            # is a separate follow-up (P1-6 step 1 flagged; not pulling into
-            # locale this pass to keep the per-cog refactor focused).
-            if mode == "day":
-                max_people = max(people_counts)
-                max_channels = max(channel_counts)
-                max_people_time = timestamps[people_counts.index(max_people)]
-                max_channels_time = timestamps[channel_counts.index(max_channels)]
-
-                plt.figure(figsize=(10, 5))
-                plt.plot(timestamps, people_counts, color='#4c78a8', alpha=0.75, linewidth=2, marker='o',
-                         markersize=4, label='People')
-                plt.scatter([max_people_time], [max_people], color='red', zorder=5, label=f'Peak {max_people}')
-                plt.text(max_people_time, offset_y(max_people), str(max_people), ha='center', va='bottom', color='red',
-                         fontsize=9)
-                plt.title(f'Voice participants (max {max_people} at {max_people_time.strftime("%H:%M")})')
-                plt.xlabel('Time')
-                plt.ylabel('People')
-                plt.grid(True, alpha=0.3)
-                plt.legend()
-                plt.xticks(rotation=45)
-                people_buf = save_fig()
-
-                plt.figure(figsize=(10, 5))
-                plt.plot(timestamps, channel_counts, color='#72b7b2', alpha=0.75, linewidth=2, marker='o',
-                         markersize=4, label='Rooms')
-                plt.scatter([max_channels_time], [max_channels], color='red', zorder=5,
-                            label=f'Peak {max_channels}')
-                plt.text(max_channels_time, offset_y(max_channels), str(max_channels), ha='center', va='bottom', color='red',
-                         fontsize=9)
-                plt.title(f'Voice rooms (max {max_channels} at {max_channels_time.strftime("%H:%M")})')
-                plt.xlabel('Time')
-                plt.ylabel('Rooms')
-                plt.grid(True, alpha=0.3)
-                plt.legend()
-                plt.xticks(rotation=45)
-                channels_buf = save_fig()
-
-            elif mode == "month":
-                daily_people = defaultdict(int)
-                daily_channels = defaultdict(int)
-                for ts, p, c in zip(timestamps, people_counts, channel_counts):
-                    day_key = ts.date().isoformat()
-                    daily_people[day_key] = max(daily_people[day_key], p)
-                    daily_channels[day_key] = max(daily_channels[day_key], c)
-
-                days_sorted = sorted(daily_people.keys())
-                x_idx = list(range(len(days_sorted)))
-                day_labels = [d for d in days_sorted]
-
-                people_series = [daily_people[d] for d in days_sorted]
-                channels_series = [daily_channels[d] for d in days_sorted]
-
-                plt.figure(figsize=(10, 5))
-                plt.plot(x_idx, people_series, color='#4c78a8', alpha=0.6, linewidth=2, marker='o',
-                         markersize=4, label='Daily peak people')
-                plt.scatter(x_idx, people_series, color='red', zorder=5)
-                for x, y in zip(x_idx, people_series):
-                    plt.text(x, offset_y(y), str(y), ha='center', va='bottom', color='red', fontsize=8)
-                plt.title(f'{date} daily voice peaks (people)')
-                plt.xlabel('Day')
-                plt.ylabel('People')
-                plt.grid(True, alpha=0.3)
-                plt.legend()
-                plt.xticks(x_idx, day_labels, rotation=45)
-                people_buf = save_fig()
-
-                plt.figure(figsize=(10, 5))
-                plt.plot(x_idx, channels_series, color='#72b7b2', alpha=0.6, linewidth=2, marker='o',
-                         markersize=4, label='Daily peak rooms')
-                plt.scatter(x_idx, channels_series, color='red', zorder=5)
-                for x, y in zip(x_idx, channels_series):
-                    plt.text(x, offset_y(y), str(y), ha='center', va='bottom', color='red', fontsize=8)
-                plt.title(f'{date} daily voice peaks (rooms)')
-                plt.xlabel('Day')
-                plt.ylabel('Rooms')
-                plt.grid(True, alpha=0.3)
-                plt.legend()
-                plt.xticks(x_idx, day_labels, rotation=45)
-                channels_buf = save_fig()
-
-            else:  # mode == "year"
-                monthly_people = defaultdict(int)
-                monthly_channels = defaultdict(int)
-                for ts, p, c in zip(timestamps, people_counts, channel_counts):
-                    month_key = ts.strftime('%Y-%m')
-                    monthly_people[month_key] = max(monthly_people[month_key], p)
-                    monthly_channels[month_key] = max(monthly_channels[month_key], c)
-
-                months_sorted = sorted(monthly_people.keys())
-                x_idx = list(range(len(months_sorted)))
-                month_labels = [m.split('-')[-1] for m in months_sorted]
-
-                people_series = [monthly_people[m] for m in months_sorted]
-                channels_series = [monthly_channels[m] for m in months_sorted]
-
-                plt.figure(figsize=(10, 5))
-                plt.bar(x_idx, people_series, color='#4c78a8', alpha=0.75, label='Monthly peak people')
-                for x, y in zip(x_idx, people_series):
-                    plt.text(x, y, str(y), ha='center', va='bottom', color='#333', fontsize=8)
-                plt.title(f'{date} monthly voice peaks (people)')
-                plt.xlabel('Month')
-                plt.ylabel('People')
-                plt.grid(axis='y', alpha=0.3)
-                plt.xticks(x_idx, month_labels, rotation=0)
-                plt.legend()
-                people_buf = save_fig()
-
-                plt.figure(figsize=(10, 5))
-                plt.bar(x_idx, channels_series, color='#72b7b2', alpha=0.75, label='Monthly peak rooms')
-                for x, y in zip(x_idx, channels_series):
-                    plt.text(x, y, str(y), ha='center', va='bottom', color='#333', fontsize=8)
-                plt.title(f'{date} monthly voice peaks (rooms)')
-                plt.xlabel('Month')
-                plt.ylabel('Rooms')
-                plt.grid(axis='y', alpha=0.3)
-                plt.xticks(x_idx, month_labels, rotation=0)
-                plt.legend()
-                channels_buf = save_fig()
-
+            people_buf, channels_buf = await asyncio.to_thread(_render_charts, rows, mode, date)
             await interaction.followup.send(files=[
                 discord.File(people_buf, filename='people_stats.png'),
                 discord.File(channels_buf, filename='channels_stats.png'),
@@ -285,7 +216,7 @@ class CheckStatusCog(commands.Cog):
             key="checkstatus.check_log.params.log_type",
         ),
     )
-    async def check_log(self, interaction: discord.Interaction, x: int, log_type: str = "main"):
+    async def check_log(self, interaction: discord.Interaction, x: discord.app_commands.Range[int, 1, 1000], log_type: str = "main"):
         if not await check_channel_validity(interaction):
             return
 
@@ -308,31 +239,28 @@ class CheckStatusCog(commands.Cog):
         log_file = log_config[normalized_type]["file"]
         log_type_name = log_config[normalized_type]["name"]
 
+        if not 1 <= x <= 1000:
+            await interaction.response.send_message(t("checkstatus.log_range"), ephemeral=True)
+            return
         try:
-            with open(log_file, 'r', encoding='utf-8') as f:
-                lines = f.readlines()
+            last_x_lines = await asyncio.to_thread(_log_tail, log_file, x)
         except FileNotFoundError:
             await interaction.response.send_message(
                 t('checkstatus.log_file_not_found', log_type_name=log_type_name)
             )
             return
 
-        if not lines:
+        if not last_x_lines:
             await interaction.response.send_message(
                 t('checkstatus.log_file_empty', log_type_name=log_type_name)
             )
             return
 
-        last_x_lines = ''.join(lines[-x:])
         if len(last_x_lines) > 1900:
-            with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as temp:
-                temp.write(last_x_lines.encode())
-                temp_file_name = temp.name
             await interaction.response.send_message(
                 t('checkstatus.log_too_long', log_type_name=log_type_name),
-                file=discord.File(temp_file_name, filename=f"{log_type_name}_log.txt"),
+                file=discord.File(io.BytesIO(last_x_lines.encode()), filename=f"{log_type_name}_log.txt"),
             )
-            os.remove(temp_file_name)
         else:
             await interaction.response.send_message(
                 t(
@@ -354,20 +282,7 @@ class CheckStatusCog(commands.Cog):
         """Returns the number of people and active channels in each category and the total numbers."""
         await interaction.response.defer()
         try:
-            category_counts = {}
-            total_people = 0
-            total_channels = 0
-            for guild in self.bot.guilds:
-                for channel in guild.voice_channels:
-                    if channel.category is not None:
-                        if channel.category.name not in category_counts:
-                            category_counts[channel.category.name] = {'people': 0, 'channels': 0}
-                        category_counts[channel.category.name]['people'] += len(channel.members)
-                        if len(channel.members) > 0:
-                            category_counts[channel.category.name]['channels'] += 1
-                            total_channels += 1
-                        total_people += len(channel.members)
-            category_counts = {k: v for k, v in category_counts.items() if v['people'] > 0 or v['channels'] > 0}
+            category_counts, total_people, total_channels = _voice_counts(interaction.guild)
 
             embed = discord.Embed(title=t('checkstatus.voice_stats_title'), color=discord.Color.blue())
             for category, counts in category_counts.items():
@@ -398,7 +313,8 @@ class CheckStatusCog(commands.Cog):
 
     async def _send_where_is(self, interaction: discord.Interaction, member: discord.Member):
         """Shared body for /where_is slash command and the Where Is context menu."""
-        if member.voice is None or member.voice.channel is None:
+        channel = member.voice.channel if member.voice else None
+        if channel is None or not channel.permissions_for(interaction.user).view_channel:
             await interaction.followup.send(
                 t('checkstatus.where_is_not_found_message', name=member.display_name),
                 ephemeral=True,
@@ -411,7 +327,6 @@ class CheckStatusCog(commands.Cog):
             fmt_user(interaction.user),
         )
 
-        channel = member.voice.channel
         members_in_channel = [m.display_name for m in channel.members]
         vc_url_direct = f"https://discord.com/channels/{member.guild.id}/{channel.id}"
 

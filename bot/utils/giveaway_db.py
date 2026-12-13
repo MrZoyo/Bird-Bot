@@ -1,5 +1,5 @@
 import aiosqlite
-import logging
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from .db_connect import connect_database
@@ -208,14 +208,18 @@ class GiveawayDatabaseManager(BaseDatabaseManager):
             await cursor.close()
         return records
 
-    async def update_giveaway_winners(self, giveaway_id, winners: List) -> None:
-        """Store winners (comma-joined) and mark ended."""
+    async def update_giveaway_winners(self, giveaway_id, winners: List) -> bool:
+        """Only the caller that closes the draw may announce its result."""
         async with connect_database(self.db_path) as db:
-            await db.execute(
-                'UPDATE giveaway SET winner_ids = ?, is_end = 1 WHERE giveaway_id = ?',
+            cursor = await db.execute(
+                'UPDATE giveaway SET winner_ids = ?, is_end = 1 WHERE giveaway_id = ? AND is_end = 0',
                 (",".join(str(w) for w in winners), giveaway_id),
             )
+            if cursor.rowcount != 1:
+                await db.rollback()
+                return False
             await db.commit()
+            return True
 
     async def mark_giveaway_as_ended(self, giveaway_id) -> None:
         async with connect_database(self.db_path) as db:
@@ -296,44 +300,36 @@ class GiveawayDatabaseManager(BaseDatabaseManager):
         participant_ids = await self.fetch_participant_ids(giveaway_id)
         return str(participant_id) in participant_ids
 
-    async def add_participant(self, giveaway_id, participant_id) -> None:
+    async def change_participant(self, giveaway_id, participant_id, *, join, deadline=None) -> bool:
+        """Serialize the CSV read/write and recheck the deadline after waiting for SQLite."""
         async with connect_database(self.db_path) as db:
-            cursor = await db.execute(
-                'SELECT participant_ids FROM giveaway WHERE giveaway_id = ?',
+            await db.execute('BEGIN IMMEDIATE')
+            async with db.execute(
+                'SELECT participant_ids FROM giveaway WHERE giveaway_id = ? AND is_end = 0',
                 (giveaway_id,),
-            )
-            record = await cursor.fetchone()
-            await cursor.close()
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None or (deadline is not None and datetime.now(deadline.tzinfo) >= deadline):
+                await db.rollback()
+                return False
 
-            current = record[0] if record else None
-            new_ids = str(participant_id) if current is None else f"{current},{participant_id}"
+            ids = dict.fromkeys(pid for pid in (row[0] or '').split(',') if pid)
+            if join:
+                ids[str(participant_id)] = None
+            else:
+                ids.pop(str(participant_id), None)
             await db.execute(
                 'UPDATE giveaway SET participant_ids = ? WHERE giveaway_id = ?',
-                (new_ids, giveaway_id),
+                (','.join(ids), giveaway_id),
             )
             await db.commit()
+            return True
 
-    async def remove_participant(self, giveaway_id, participant_id) -> None:
-        async with connect_database(self.db_path) as db:
-            cursor = await db.execute(
-                'SELECT participant_ids FROM giveaway WHERE giveaway_id = ?',
-                (giveaway_id,),
-            )
-            record = await cursor.fetchone()
-            await cursor.close()
+    async def add_participant(self, giveaway_id, participant_id):
+        return await self.change_participant(giveaway_id, participant_id, join=True)
 
-            if record is None or record[0] is None:
-                logging.error(f"No participant_ids found for giveaway_id {giveaway_id}")
-                return
-
-            current = record[0].split(',')
-            if str(participant_id) in current:
-                current.remove(str(participant_id))
-            await db.execute(
-                'UPDATE giveaway SET participant_ids = ? WHERE giveaway_id = ?',
-                (','.join(current), giveaway_id),
-            )
-            await db.commit()
+    async def remove_participant(self, giveaway_id, participant_id):
+        return await self.change_participant(giveaway_id, participant_id, join=False)
 
     async def fetch_winner_ids(self, giveaway_id) -> List[int]:
         """Winner rows may hold either raw ids or '<@id>' mentions; normalize to ints."""

@@ -1,6 +1,5 @@
 import asyncio
 import logging
-from asyncio import sleep
 
 import discord
 from discord import app_commands
@@ -26,6 +25,7 @@ class VoiceStateCog(commands.Cog):
         # cog_load below so that cog instantiation is side-effect-free
         # with respect to the database.
         self.channel_configs: dict = {}
+        self._overflow_categories: set[int] = set()
 
     async def cog_load(self):
         await self.db.initialize_database()
@@ -98,6 +98,7 @@ class VoiceStateCog(commands.Cog):
 
             new_category = await guild.create_category(name=after.channel.category.name,
                                                        position=new_category_position)
+            self._overflow_categories.add(new_category.id)
             try:
                 temp_channel = await guild.create_voice_channel(name=temp_channel_name, category=new_category,
                                                                 overwrites=overwrites)
@@ -118,10 +119,8 @@ class VoiceStateCog(commands.Cog):
         except (discord.HTTPException, discord.NotFound, RuntimeError) as e:
             # Handle exceptions by cleaning up the newly created channel if the move fails
             if isinstance(e, RuntimeError) or "Target user is not connected to voice" in str(e):
-                await temp_channel.delete(reason="Cleanup unused channel due to user disconnect")
-                if not temp_channel.category.channels:
-                    await temp_channel.category.delete(reason="Cleanup unused category")
-                return  # 直接返回，不创建控制面板
+                if await self._delete_empty_room(temp_channel):
+                    return
 
         # Determine initial room type (default to public unless explicitly set to private)
         initial_room_type = "private" if conf["type"] == "private" else "public"
@@ -169,25 +168,40 @@ class VoiceStateCog(commands.Cog):
                 exc_info=True,
             )
 
+    async def _delete_empty_room(self, channel):
+        # Voice states also include occupants absent from the member cache.
+        if channel.guild.unavailable or channel.voice_states:
+            return False
+        category = channel.category
+        await channel.delete(reason="Temporary channel cleanup")
+        await self.db.delete_temp_channel(channel.id)
+        if category and category.id in self._overflow_categories:
+            await asyncio.sleep(0.5)
+            if not category.guild.unavailable and not category.channels:
+                await category.delete(reason="Temporary category cleanup")
+                self._overflow_categories.discard(category.id)
+        return True
+
     async def cleanup_channel(self, channel_id):
         channel = self.bot.get_channel(channel_id)
-        if channel and not channel.members:
-            # 只对仍被记为 temp_channels 的频道下手, 避免误删非托管频道; DB 记录保留,
-            # 等 cleanup_task 发现 bot.get_channel == None 时再一次性清掉。
-            if await self.db.exists(channel_id):
-                await channel.delete(reason="Temporary channel cleanup")
-                await sleep(0.5)  # Sleep for a short time to let the channel delete
-                if not channel.category.channels:  # If the category is empty, delete it
-                    await channel.category.delete(reason="Temporary category cleanup")
+        if not channel or channel.voice_states or not await self.db.exists(channel_id):
+            return
+        # The room may have changed or gained occupants during the DB lookup.
+        channel = self.bot.get_channel(channel_id)
+        if channel:
+            await self._delete_empty_room(channel)
 
     @tasks.loop(hours=1)
     async def cleanup_task(self):
-        logging.info("Running cleanup task")
         for channel_id in await self.db.fetch_all_channel_ids():
-            channel = self.bot.get_channel(channel_id)
-            if channel is None:
-                # The channel no longer exists, so clean up the database entry
+            if self.bot.get_channel(channel_id) is not None:
+                continue
+            try:
+                await self.bot.fetch_channel(channel_id)
+            except discord.NotFound:
                 await self.db.delete_temp_channel(channel_id)
+            except Exception:
+                logging.exception("Cannot verify room %s, keeping registration", fmt_channel(channel_id))
 
     @cleanup_task.before_loop
     async def before_cleanup(self):
@@ -518,26 +532,10 @@ class VoiceStateCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        # 建表已由 cog_load 完成, 这里只做 Discord 侧状态同步: 清理数据库里残留的
-        # 不存在频道, 对空频道触发 cleanup_channel, 删空分类, 恢复控制面板 View。
         for channel_id in await self.db.fetch_all_channel_ids():
-            channel = self.bot.get_channel(channel_id)
-            if channel is None:
-                # The channel no longer exists, so clean up the database entry
-                await self.db.delete_temp_channel(channel_id)
-            elif not channel.members:
-                # If the channel exists and is empty, delete it
+            try:
                 await self.cleanup_channel(channel_id)
+            except Exception:
+                logging.exception("Cannot clean up room %s", fmt_channel(channel_id))
 
-        # Check for empty categories on startup
-        for guild in self.bot.guilds:
-            # Get the category names from CHANNEL_CONFIGS
-            category_names = [self.bot.get_channel(channel_id).category.name
-                              for channel_id in self.channel_configs.keys()
-                              if self.bot.get_channel(channel_id) is not None]
-            for category in guild.categories:
-                if not category.channels and category.name in category_names:
-                    await category.delete(reason="Temporary category cleanup")
-
-        # Restore control panels for existing rooms
         await self.restore_control_panels()

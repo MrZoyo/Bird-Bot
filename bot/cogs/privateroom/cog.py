@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 
 import discord
 from discord import app_commands
@@ -98,8 +98,18 @@ class PrivateRoomCog(commands.Cog):
             microsecond=0,
         )
 
-    @tasks.loop(time=time(hour=8, minute=10))  # 每天8:10检查
+    @tasks.loop()
     async def check_expired_rooms(self):
+        # Room expiry uses host-local wall time. Resolve the offset for each target date.
+        now = datetime.now()
+        target = now.replace(hour=self.conf['check_time_hour'], minute=self.conf['check_time_minute'],
+                             second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        await discord.utils.sleep_until(target.astimezone())
+        await self.scan_expired_rooms()
+
+    async def scan_expired_rooms(self):
         """检查并删除过期的私人房间，并发送续费提醒"""
         try:
             expired_rooms = await self.db.get_expired_rooms()
@@ -129,29 +139,11 @@ class PrivateRoomCog(commands.Cog):
 
     @check_expired_rooms.before_loop
     async def before_check_expired_rooms(self):
-        ready = await wait_until_ready_or_stop(
+        await wait_until_ready_or_stop(
             self.bot,
             self.check_expired_rooms,
             'PrivateRoomCog.check_expired_rooms',
         )
-        if not ready:
-            return
-
-        # 计算下次运行时间（在8:10）
-        now = datetime.now()
-        target_time = time(hour=self.conf['check_time_hour'], minute=self.conf['check_time_minute'])
-
-        # 如果今天的目标时间已经过了，等到明天
-        tomorrow = now.date() + timedelta(days=1)
-        next_run = datetime.combine(
-            tomorrow if now.time() >= target_time else now.date(),
-            target_time
-        )
-
-        # 计算等待时间
-        wait_seconds = (next_run - now).total_seconds()
-        logging.info(f"Scheduled first check_expired_rooms in {wait_seconds:.2f} seconds")
-        await asyncio.sleep(wait_seconds)
 
     async def send_expiration_notification(self, user_id, room_name, room_data):
         user = await self.bot.fetch_user(user_id)
@@ -322,12 +314,8 @@ class PrivateRoomCog(commands.Cog):
 
     async def get_last_month_voice_hours(self, user_id: int) -> float:
         last_month = datetime.now().replace(day=1) - timedelta(days=1)
-        try:
-            seconds = await self.db.get_user_monthly_voice_seconds(user_id, last_month.year, last_month.month)
-            return seconds / 3600
-        except Exception:
-            logging.exception("Could not read last month's voice hours for %s", fmt_user(user_id))
-            return 0
+        seconds = await self.db.get_user_monthly_voice_seconds(user_id, last_month.year, last_month.month)
+        return seconds / 3600
 
     async def is_booster(self, user_id: int) -> bool:
         signature = self.role_config.get('signature')
@@ -384,8 +372,13 @@ class PrivateRoomCog(commands.Cog):
     async def _offer_room(self, interaction, *, room=None, room_name=None, remaining=0):
         """One price, affordability decision and confirmation path for both kinds of purchase."""
         user = interaction.user
-        balance = await self.shop_db.get_user_balance(user.id)
-        price = await self.calculate_discount(user.id)
+        try:
+            price = await self.calculate_discount(user.id)
+            balance = await self.shop_db.get_user_balance(user.id)
+        except Exception:
+            logging.exception("Could not quote a private room for %s", fmt_user(user))
+            await interaction.followup.send(t('privateroom.messages.error_quote_failed'), ephemeral=True)
+            return
         renewal = room is not None
         if price.cost > 0 and balance < price.cost:
             embed = offers.insufficient_funds(price, balance, self.conf, renewal=renewal)

@@ -21,3 +21,4 @@ spymode_wrong_user_message: 只有游戏发起人才能使用。
 spymode_wrong_start_message: 必须两个队伍都正好满员才能开始游戏。
 spymode_wrong_team_size_message: 队伍人数必须大于等于3。
 spymode_wrong_spy_size_message: 内鬼人数必须小于队伍人数。
+dm_failed: 部分队员未收到身份，开局已暂停。请确认允许私信后再点随机按钮，只会补发本轮未送达的身份。

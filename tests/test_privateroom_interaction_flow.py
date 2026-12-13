@@ -160,7 +160,8 @@ async def room_store(tmp_path, monkeypatch, balance=1000, *, existing=True):
     monkeypatch.setattr(privateroom_db, "datetime", FrozenDatetime)
     settings = {
         "main": {"guild_id": 1, "db_path": str(tmp_path / "store.db"), "features": {"shop": False}},
-        "privateroom": {"room_duration_days": 31, "check_time_hour": 8, "shop_enabled": not existing},
+        "privateroom": {"room_duration_days": 31, "check_time_hour": 8, "check_time_minute": 15,
+                        "shop_enabled": not existing},
         "role": {},
     }
     monkeypatch.setattr(privateroom_cog.config, "get_config", lambda name="main", **kw: settings[name])
@@ -194,6 +195,12 @@ def test_purchase_and_recovery_keep_one_paid_term(tmp_path, monkeypatch):
     async def scenario():
         async with room_store(tmp_path, monkeypatch, balance=600, existing=False) as (cog, channel, interaction):
             user_id = interaction.user.id
+            with monkeypatch.context() as quote:
+                quote.setattr(cog.db, "get_user_monthly_voice_seconds", AsyncMock(side_effect=TimeoutError))
+                await cog.handle_purchase_request(interaction)
+                reply = interaction.followup.messages.pop()
+                assert reply["content"] == privateroom_cog.t("privateroom.messages.error_quote_failed")
+                assert reply["ephemeral"] and reply["view"] is None
 
             async def submit(cost, previous=None):
                 modal = PurchaseModal(cog, cost, 600, is_restore=previous is not None, old_room=previous)
@@ -255,7 +262,12 @@ def test_paid_renewal_survives_an_earlier_expiry_scan(tmp_path, monkeypatch):
             assert user.dms[0]["embed"].description == "days=31; until=2026-05-25 08:00"
 
             cog.db.get_expired_rooms = AsyncMock(return_value=[candidate])
+            monkeypatch.setattr(privateroom_cog, "datetime", FrozenDatetime)
+            sleep = AsyncMock()
+            monkeypatch.setattr(discord.utils, "sleep_until", sleep)
             await cog.check_expired_rooms()
+            sleep.assert_awaited_once_with(datetime(2026, 4, 24, 8, 15).astimezone())
+            cog.db.get_expired_rooms.assert_awaited_once()
             assert (await cog.db.get_active_room_by_user(user.id))["end_date"] == datetime(2026, 5, 25, 8)
             channel.delete.assert_not_awaited()
 
@@ -298,9 +310,9 @@ def test_expiry_retries_a_failed_channel_deletion(tmp_path, monkeypatch):
             cog.bot.get_channel = lambda _: None
             cog.bot.fetch_channel = AsyncMock(return_value=channel)
             channel.delete.side_effect = [discord.HTTPException(SimpleNamespace(status=503, reason="busy"), "retry"), None]
-            await cog.check_expired_rooms()
+            await cog.scan_expired_rooms()
             assert await cog.db.get_active_rooms_count() == 2
-            await cog.check_expired_rooms()
+            await cog.scan_expired_rooms()
             assert await cog.db.get_active_rooms_count() == 1
             assert (await cog.db.get_active_room_by_user(interaction.user.id))["room_id"] == 111
             cog.send_expiration_notification.assert_awaited_once()

@@ -21,7 +21,7 @@ class TicketService:
     def __init__(self, cog: "TicketsCog"):
         self.cog = cog
 
-    async def create(self, interaction: discord.Interaction, type_name: str, type_data: dict):
+    async def create(self, interaction: discord.Interaction, type_name: str):
         """The confirmation modal has deferred. Reply before notifying administrators."""
         creator = interaction.user
         try:
@@ -34,26 +34,29 @@ class TicketService:
                 await interaction.followup.send(t('tickets.messages.ticket_thread_not_found'), ephemeral=True)
                 return
 
+            type_data = self.cog.ticket_types.get(type_name)
+            if type_data is None:
+                await interaction.followup.send(t('tickets.messages.ticket_type_missing'), ephemeral=True)
+                return
+
             number = await self.cog.db_manager.get_ticket_number()
             thread = await channel.create_thread(
                 name=f"ticket-{number}", type=discord.ChannelType.private_thread,
                 invitable=False, auto_archive_duration=4320,
             )
             await thread.add_user(creator)
-            joined = {creator.id}
-            for member in notifications.configured_admins(thread.guild, type_data):
-                if member.id not in joined:
-                    try:
-                        await thread.add_user(member)
-                        joined.add(member.id)
-                    except discord.HTTPException:
-                        pass  # The administrator pass after confirmation retries missing members.
 
             if not await self.cog.db_manager.create_ticket(thread.id, 0, creator.id, type_name, channel.id, number):
                 await thread.delete()
                 await interaction.followup.send(t('tickets.messages.ticket_create_db_error'), ephemeral=True)
                 return
 
+        except Exception:
+            logging.exception("Could not create ticket for %s of type %s", fmt_user(creator), type_name)
+            await interaction.followup.send(t('tickets.messages.ticket_thread_create_error'), ephemeral=True)
+            return
+
+        try:
             embed = discord.Embed(
                 title=t('tickets.messages.ticket_created_title').format(number=number, type_name=type_name),
                 description=type_data['guide'],
@@ -73,16 +76,18 @@ class TicketService:
                 embeds=[embed, instructions], view=TicketThreadView(self.cog, thread.id, type_name),
             )
             await self.cog.db_manager.update_ticket_message_id(thread.id, message.id)
+        except Exception:
+            logging.exception("Could not post controls for created ticket %s", fmt_channel(thread))
+
+        try:
             await interaction.followup.send(
                 t('tickets.messages.ticket_create_success').format(thread=thread.mention), ephemeral=True,
             )
         except Exception:
-            logging.exception("Could not create ticket for %s of type %s", fmt_user(creator), type_name)
-            await interaction.followup.send(t('tickets.messages.ticket_thread_create_error'), ephemeral=True)
-            return
+            logging.exception("Could not confirm created ticket %s", fmt_channel(thread))
 
         try:
-            await notifications.notify_admins(self.cog, thread, type_name, creator, number, joined)
+            await notifications.notify_admins(self.cog, thread, type_name, creator, number)
         except Exception:
             logging.exception("Could not notify admins for %s", fmt_channel(thread))
         await notifications.log_action(

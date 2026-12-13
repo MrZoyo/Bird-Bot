@@ -123,30 +123,15 @@ async def _is_whitelisted_creator(
     if inviter_id in settings.invite_creator_whitelist:
         return True
 
-    try:
-        if await bot.is_owner(inviter):
-            return True
-    except Exception as e:
-        logging.debug("[InviteCleaner] Could not check bot owner for %s: %s", fmt_user(inviter), e)
+    # Propagate uncertain authorization to the per-invite error boundary.
+    if await bot.is_owner(inviter):
+        return True
 
     member = inviter if isinstance(inviter, discord.Member) else guild.get_member(inviter_id)
     if member is None and inviter_id is not None:
         try:
             member = await guild.fetch_member(inviter_id)
         except discord.NotFound:
-            return False
-        except discord.Forbidden:
-            logging.debug(
-                "[InviteCleaner] Cannot fetch invite creator %s for admin whitelist check.",
-                fmt_user(inviter),
-            )
-            return False
-        except discord.HTTPException as e:
-            logging.debug(
-                "[InviteCleaner] Failed to fetch invite creator %s for admin whitelist check: %s",
-                fmt_user(inviter),
-                e,
-            )
             return False
 
     if member is None:
@@ -166,14 +151,6 @@ def _member_has_admin_channel_access(bot, member: discord.Member) -> bool:
 
     channel = bot.get_channel(admin_channel_id)
     if channel is None:
-        logging.debug(
-            "[InviteCleaner] Admin channel %s is not cached; invite creator admin-channel whitelist skipped.",
-            fmt_channel(admin_channel_id),
-        )
-        return False
+        raise RuntimeError(f"Admin channel {fmt_channel(admin_channel_id)} is not cached")
 
-    permissions_for = getattr(channel, "permissions_for", None)
-    if permissions_for is None:
-        return False
-
-    return bool(getattr(permissions_for(member), "view_channel", False))
+    return channel.permissions_for(member).view_channel

@@ -9,21 +9,21 @@ from bot.cogs.privateroom.views import PrivateRoomShopView
 from bot.utils.i18n import t
 
 
-@pytest.mark.parametrize(('configured', 'booster', 'bonus', 'cost'), [
-    (None, True, 30, 480),
-    (30, True, 30, 480),
-    (0, True, 0, 600),
-    (20, True, 20, 520),
-    (None, False, 0, 600),
+@pytest.mark.parametrize(('configured', 'booster', 'hours', 'bonus', 'cost'), [
+    (None, True, 0, 30, 480),
+    (30, True, 120, 30, 0),
+    (0, True, 0, 0, 600),
+    (20, True, 20, 20, 440),
+    (None, False, 46.5, 0, 414),
 ])
-def test_booster_bonus_matches_shop_text_and_discount(configured, booster, bonus, cost):
+def test_booster_bonus_matches_shop_text_and_discount(configured, booster, hours, bonus, cost):
     async def scenario():
         cog = object.__new__(PrivateRoomCog)
         cog.bot = SimpleNamespace(user=SimpleNamespace(avatar=None))
         cog.conf = dict(points_cost=600, voice_hours_threshold=150, room_duration_days=31, max_rooms=40)
         if configured is not None:
             cog.conf['booster_discount_hours'] = configured
-        cog.get_last_month_voice_hours = AsyncMock(return_value=0)
+        cog.db = SimpleNamespace(get_user_monthly_voice_seconds=AsyncMock(return_value=hours * 3600))
         cog.is_booster = AsyncMock(return_value=booster)
         result = await cog.calculate_discount(123)
         assert result[3] == cost

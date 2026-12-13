@@ -479,52 +479,37 @@ class RoleCog(commands.Cog):
 
 
     async def load_role_views(self, table='role_views'):
-        records = await self.role_db.get_all_role_views(table)
-
-        for message_id, channel_id in records:
-            channel = self.bot.get_channel(int(channel_id))
-            if channel is None:
-                logging.error(
-                    "Channel %s from %s not found, removing from database",
-                    fmt_channel(channel_id),
-                    table,
-                )
-                await self.role_db.remove_role_view(message_id, channel_id, table=table)
-                continue
-
+        view_type = {
+            'role_views': AchievementRoleView,
+            'starsign_views': StarSignView,
+            'mbti_views': MBTIView,
+            'gender_views': GenderView,
+            'signature_views': SignatureView,
+        }[table]
+        for message_id, channel_id in await self.role_db.get_all_role_views(table):
+            channel = None
             try:
+                channel = self.bot.get_channel(int(channel_id))
+                if channel is None:
+                    channel = await self.bot.fetch_channel(int(channel_id))
                 message = await channel.fetch_message(message_id)
+                payload = {}
+                if table in {'role_views', 'gender_views'}:
+                    payload = clear_legacy_message_payload()
+                elif table == 'signature_views':
+                    payload = {"embed": self._build_signature_pickup_embed()}
+                await message.edit(**payload, view=view_type(self.bot))
             except discord.NotFound:
-                logging.error(
-                    "Message %s from %s not found in %s, removing from database",
-                    message_id,
-                    table,
-                    fmt_channel(channel),
+                logging.warning(
+                    "Missing %s message unknown (%s) in %s, removing registration",
+                    table, message_id, fmt_channel(channel or channel_id),
                 )
                 await self.role_db.remove_role_view(message_id, channel_id, table=table)
-                continue
-
-            # Recreate the View and add it to the message
-            if table == 'role_views':
-                view = AchievementRoleView(self.bot)
-            elif table == 'starsign_views':
-                view = StarSignView(self.bot)
-            elif table == 'mbti_views':
-                view = MBTIView(self.bot)
-            elif table == 'gender_views':
-                view = GenderView(self.bot)
-            elif table == 'signature_views':
-                view = SignatureView(self.bot)
-
-            logging.info("Recreating %s for message %s in %s", table, message_id, fmt_channel(channel))
-
-            if table in {'role_views', 'gender_views'}:
-                await message.edit(**clear_legacy_message_payload(), view=view)
-            elif table == 'signature_views':
-                await message.edit(embed=self._build_signature_pickup_embed(), view=view)
-            else:
-                await message.edit(view=view)
-
+            except Exception:
+                logging.exception(
+                    "Cannot restore %s message unknown (%s) in %s, keeping registration",
+                    table, message_id, fmt_channel(channel or channel_id),
+                )
 
     @app_commands.command(
         name="signature_set_requirement",

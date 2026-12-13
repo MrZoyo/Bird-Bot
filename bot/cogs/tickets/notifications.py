@@ -51,7 +51,7 @@ async def _with_retry(send, delay, *args, **kwargs):
         await send(*args, **kwargs)
 
 
-async def notify_admins(cog, thread, type_name: str, creator, ticket_number: int, joined: set[int]):
+async def notify_admins(cog, thread, type_name: str, creator, ticket_number: int):
     """Limit automatic membership, but notify every configured human admin."""
     admins = {
         member.id: member
@@ -66,8 +66,7 @@ async def notify_admins(cog, thread, type_name: str, creator, ticket_number: int
     added = 0
     for admin in list(admins.values())[:limit]:
         try:
-            if admin.id not in joined:
-                await _with_retry(thread.add_user, 2, admin)
+            await _with_retry(thread.add_user, 2, admin)
             await cog.db_manager.add_ticket_member(thread.id, admin.id, cog.bot.user.id)
             added += 1
             if added % 5 == 0:

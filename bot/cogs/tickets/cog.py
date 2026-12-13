@@ -162,15 +162,13 @@ class TicketsCog(commands.Cog):
                     name="📋工单日志",
                     category=None,
                     topic="工单系统日志记录频道",
-                    reason="初始化工单系统"
-                )
-
-                # Set permissions for info channel - read only for most users
-                await info_channel.set_permissions(
-                    interaction.guild.default_role,
-                    view_channel=True,
-                    send_messages=False,
-                    read_message_history=True
+                    reason="初始化工单系统",
+                    overwrites={
+                        interaction.guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                        interaction.guild.me: discord.PermissionOverwrite(
+                            view_channel=True, send_messages=True, embed_links=True, read_message_history=True,
+                        ),
+                    },
                 )
 
             message = await ticket_channel.send(view=TicketCreateView(self, self.ticket_types))

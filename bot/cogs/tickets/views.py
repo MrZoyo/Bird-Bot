@@ -17,7 +17,6 @@ class TicketCreateView(discord.ui.LayoutView):
     def __init__(self, cog, ticket_types):
         super().__init__(timeout=None)
         self.cog = cog
-        self.ticket_types = ticket_types
 
         components = [
             discord.ui.TextDisplay(
@@ -71,10 +70,8 @@ class TicketCreateView(discord.ui.LayoutView):
     async def create_ticket_callback(self, interaction: discord.Interaction, type_name: str):
         """Handle ticket creation button click"""
         try:
-            type_data = self.ticket_types[type_name]
-
             # Show confirmation modal
-            modal = TicketConfirmModal(self.cog, type_name, type_data)
+            modal = TicketConfirmModal(self.cog, type_name)
             await interaction.response.send_modal(modal)
 
         except Exception as e:

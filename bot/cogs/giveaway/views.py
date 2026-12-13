@@ -1,12 +1,10 @@
 import datetime
-import logging
 
 import discord
 from discord import components, ui
 from discord.ui import Button
 from discord.utils import format_dt
 
-from bot.utils import fmt_channel
 from bot.utils.i18n import t
 
 
@@ -50,25 +48,11 @@ class GiveawayParticipationView(ui.View):
 
         self.giveaway_join_button_label = t('giveaway.giveaway_join_button_label')
         self.giveaway_exit_button_label = t('giveaway.giveaway_exit_button_label')
-        self.giveaway_already_joined_message = t('giveaway.giveaway_already_joined_message')
-        self.giveaway_joined_message = t('giveaway.giveaway_joined_message')
-        self.giveaway_leave_message = t('giveaway.giveaway_leave_message')
-        self.giveaway_not_access_message = t('giveaway.giveaway_not_access_message')
-        self.giveaway_embed_participants_title = t('giveaway.giveaway_embed_participants_title')
-        self.giveaway_embed_participants_text = t('giveaway.giveaway_embed_participants_text')
-        self.giveaway_end_message = t('giveaway.giveaway_end_message')
-
         # buttons definition
         self.participate_button = Button(label=self.giveaway_join_button_label,
                                          style=components.ButtonStyle.primary,
                                          custom_id=f"participate_{str(self.giveaway_id)}")
-        self.exit_button = Button(label=self.giveaway_exit_button_label,
-                                  style=components.ButtonStyle.danger,
-                                  custom_id=f"exit_{str(self.giveaway_id)}")
-
         self.participate_button.callback = self.participate
-        self.exit_button.callback = self.exit
-
         self.add_item(self.participate_button)
 
     def disable_all_buttons(self):
@@ -84,106 +68,35 @@ class GiveawayParticipationView(ui.View):
         }
 
     async def participate(self, interaction: discord.Interaction):
-        if interaction.response.is_done():
-            # The interaction has already been responded to
-            return
-
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-
-        if await giveaway_cog.is_participant(self.giveaway_id, interaction.user.id):
-            # The user has already participated
-
-            # Create an exit button
-            exit_button = ui.Button(label=self.giveaway_exit_button_label, style=discord.ButtonStyle.danger)
-            exit_button.callback = self.exit
-
-            # Create a view for the exit button
-            exit_view = ui.View()
-            exit_view.add_item(exit_button)
-
-            await interaction.response.send_message(self.giveaway_already_joined_message,
-                                                    view=exit_view,
-                                                    ephemeral=True)
-        else:
-            # The user is participating for the first time
-            # Check if the user meets the requirements to participate in the giveaway
-            if await giveaway_cog.check_participant_eligibility(self.giveaway_id, interaction.user.id, interaction):
-                # Add the user's ID to the participant_ids column in the database
-                await giveaway_cog.add_participant_to_giveaway(self.giveaway_id, interaction.user.id, interaction)
-
-                # Create an exit button
-                exit_button = ui.Button(label=self.giveaway_exit_button_label, style=discord.ButtonStyle.danger)
-                exit_button.callback = self.exit
-
-                # Create a view for the exit button
-                exit_view = ui.View()
-                exit_view.add_item(exit_button)
-
-                # Send a message with the exit button
-                await interaction.response.send_message(self.giveaway_joined_message,
-                                                        view=exit_view,
-                                                        ephemeral=True)
-            elif not interaction.response.is_done():
-                # The user does not meet the requirements to participate in the giveaway
-                await interaction.response.send_message(self.giveaway_not_access_message, ephemeral=True)
-
-        # Update the number of participants in the giveaway embed
-        await self.update_giveaway_embed()
+        await self._change_participation(interaction, join=True)
 
     async def exit(self, interaction: discord.Interaction):
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-        giveaway_details = await giveaway_cog.fetch_giveaway(self.giveaway_id)
+        await self._change_participation(interaction, join=False)
 
-        if giveaway_details['is_end']:
-            # The giveaway has already ended
-            await interaction.response.send_message(self.giveaway_end_message, ephemeral=True)
+    async def _change_participation(self, interaction, *, join):
+        if interaction.response.is_done():
             return
-        if await giveaway_cog.is_participant(self.giveaway_id, interaction.user.id):
-            # The user is currently participating and wants to exit
-
-            # Remove the user's ID from the participant_ids column in the database
-            await giveaway_cog.remove_participant_from_giveaway(self.giveaway_id, interaction.user.id)
-
-            await interaction.response.send_message(self.giveaway_leave_message, ephemeral=True)
-
-            # Update the number of participants in the giveaway embed
-            await self.update_giveaway_embed()
-
-    async def update_giveaway_embed(self):
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-        async with giveaway_cog.giveaway_lock(self.giveaway_id):
-            await self._update_giveaway_embed_locked()
-
-    async def _update_giveaway_embed_locked(self):
-        # Fetch the giveaway message
-        channel = self.bot.get_channel(self.giveaway_channel_id)
-        if channel is None:
-            logging.error("Giveaway channel %s not found", fmt_channel(self.giveaway_channel_id))
-            return
-        message = await channel.fetch_message(self.message_id)
-
-        # Find the index of the "Number of Participants" field
-        index = next((i for i, field in enumerate(message.embeds[0].fields) if
-                      field.name == self.giveaway_embed_participants_title),
-                     None)
-
-        # Update the "Number of Participants" field with the new number of participants
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-        participant_count = await giveaway_cog.get_participant_count(self.giveaway_id)
-
-        if index is not None:
-            # Update the "Number of Participants" field if it exists
-            message.embeds[0].set_field_at(index, name=self.giveaway_embed_participants_title,
-                                           value=format_participant_count(
-                                               participant_count,
-                                               self.giveaway_embed_participants_text,
-                                           ),
-                                           inline=True)
-
-        await message.edit(embed=message.embeds[0])
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        cog = self.bot.get_cog('GiveawayCog')
+        result = await cog.change_participation(self.giveaway_id, interaction.user.id, join=join)
+        options = {}
+        if result in {'joined', 'already_joined'}:
+            button = ui.Button(label=self.giveaway_exit_button_label, style=discord.ButtonStyle.danger)
+            button.callback = self.exit
+            options["view"] = ui.View().add_item(button)
+        messages = {
+            'joined': t('giveaway.giveaway_joined_message'),
+            'already_joined': t('giveaway.giveaway_already_joined_message'),
+            'left': t('giveaway.giveaway_leave_message'),
+            'ineligible': t('giveaway.giveaway_not_access_message'),
+            'closed': t('giveaway.giveaway_end_message'),
+        }
+        await interaction.followup.send(messages[result], ephemeral=True, **options)
+        if result in {'joined', 'left'}:
+            await cog.refresh_participants(self.giveaway_id)
 
 
-class GiveawayPanelView(ui.View):
+class GiveawayPanelView(GiveawayParticipationView):
     def __init__(
         self,
         bot,
@@ -196,24 +109,14 @@ class GiveawayPanelView(ui.View):
         winners=None,
         disabled=False,
     ):
-        super().__init__(timeout=None)
-        self.bot = bot
-        self.giveaway_id = giveaway_id
-        self.giveaway_channel_id = int(giveaway_channel_id)
-        self.message_id = None
+        super().__init__(bot, giveaway_id, giveaway_channel_id)
+        self.participate_button.disabled = disabled
         self.record = None
         self.participant_count = participant_count
         self.status = status
         self.winners = winners or []
 
         self.giveaway_default_provider = t('giveaway.giveaway_default_provider')
-        self.giveaway_join_button_label = t('giveaway.giveaway_join_button_label')
-        self.giveaway_exit_button_label = t('giveaway.giveaway_exit_button_label')
-        self.giveaway_already_joined_message = t('giveaway.giveaway_already_joined_message')
-        self.giveaway_joined_message = t('giveaway.giveaway_joined_message')
-        self.giveaway_leave_message = t('giveaway.giveaway_leave_message')
-        self.giveaway_not_access_message = t('giveaway.giveaway_not_access_message')
-        self.giveaway_end_message = t('giveaway.giveaway_end_message')
         self.giveaway_embed_title_open = t('giveaway.giveaway_embed_title_open')
         self.giveaway_embed_end_label = t('giveaway.giveaway_embed_end_label')
         self.giveaway_embed_cancel_label = t('giveaway.giveaway_embed_cancel_label')
@@ -230,23 +133,6 @@ class GiveawayPanelView(ui.View):
         self.giveaway_requirement_text = t('giveaway.giveaway_requirement_text')
         self.giveaway_no_requirement_text = t('giveaway.giveaway_no_requirement_text')
 
-        self.participate_button = Button(
-            label=self.giveaway_join_button_label,
-            style=components.ButtonStyle.primary,
-            custom_id=f"participate_{str(self.giveaway_id)}",
-            disabled=disabled,
-        )
-        self.participate_button.callback = self.participate
-
-        self.exit_button = Button(
-            label=self.giveaway_exit_button_label,
-            style=components.ButtonStyle.danger,
-            custom_id=f"exit_{str(self.giveaway_id)}",
-        )
-        self.exit_button.callback = self.exit
-
-        self.add_item(self.participate_button)
-
         if record is not None:
             self.populate_panel(
                 record,
@@ -255,11 +141,6 @@ class GiveawayPanelView(ui.View):
                 winners=winners or [],
                 disabled=disabled,
             )
-
-    def disable_all_buttons(self):
-        for item in self.walk_children():
-            if isinstance(item, ui.Button):
-                item.disabled = True
 
     def populate_panel(
         self,
@@ -375,84 +256,6 @@ class GiveawayPanelView(ui.View):
             message_req=message_req,
             timespent_req=timespent_req // 60,
         )
-
-    async def participate(self, interaction: discord.Interaction):
-        if interaction.response.is_done():
-            return
-
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-
-        if await giveaway_cog.is_participant(self.giveaway_id, interaction.user.id):
-            exit_view = ui.View()
-            exit_view.add_item(self._make_exit_button())
-            await interaction.response.send_message(
-                self.giveaway_already_joined_message,
-                view=exit_view,
-                ephemeral=True,
-            )
-        else:
-            if await giveaway_cog.check_participant_eligibility(self.giveaway_id, interaction.user.id, interaction):
-                await giveaway_cog.add_participant_to_giveaway(self.giveaway_id, interaction.user.id, interaction)
-                exit_view = ui.View()
-                exit_view.add_item(self._make_exit_button())
-                await interaction.response.send_message(
-                    self.giveaway_joined_message,
-                    view=exit_view,
-                    ephemeral=True,
-                )
-            elif not interaction.response.is_done():
-                await interaction.response.send_message(self.giveaway_not_access_message, ephemeral=True)
-
-        await self.update_giveaway_embed()
-
-    def _make_exit_button(self):
-        exit_button = ui.Button(label=self.giveaway_exit_button_label, style=discord.ButtonStyle.danger)
-        exit_button.callback = self.exit
-        return exit_button
-
-    async def exit(self, interaction: discord.Interaction):
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-        giveaway_details = await giveaway_cog.fetch_giveaway(self.giveaway_id)
-
-        if giveaway_details['is_end']:
-            await interaction.response.send_message(self.giveaway_end_message, ephemeral=True)
-            return
-        if await giveaway_cog.is_participant(self.giveaway_id, interaction.user.id):
-            await giveaway_cog.remove_participant_from_giveaway(self.giveaway_id, interaction.user.id)
-            await interaction.response.send_message(self.giveaway_leave_message, ephemeral=True)
-            await self.update_giveaway_embed()
-
-    async def update_giveaway_embed(self):
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-        async with giveaway_cog.giveaway_lock(self.giveaway_id):
-            await self._update_giveaway_embed_locked()
-
-    async def _update_giveaway_embed_locked(self):
-        channel = self.bot.get_channel(self.giveaway_channel_id)
-        if channel is None:
-            logging.error("Giveaway channel %s not found", fmt_channel(self.giveaway_channel_id))
-            return
-        message = await channel.fetch_message(self.message_id)
-
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-        record = await giveaway_cog.fetch_giveaway(self.giveaway_id)
-        if record is None or record['is_end']:
-            return
-
-        participant_count = await giveaway_cog.get_participant_count(self.giveaway_id)
-        view = GiveawayPanelView(
-            self.bot,
-            self.giveaway_id,
-            self.giveaway_channel_id,
-            record=record,
-            participant_count=participant_count,
-        )
-        view.message_id = message.id
-        giveaway_cog.giveaways[self.giveaway_id] = view
-        if hasattr(giveaway_cog, 'edit_giveaway_panel_message'):
-            await giveaway_cog.edit_giveaway_panel_message(message, view)
-        else:
-            await message.edit(embed=view.format_embed(), view=view)
 
 
 class GiveawayCheckParticipantView(ui.View):

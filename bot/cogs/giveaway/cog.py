@@ -14,9 +14,11 @@ from bot.utils import GiveawayDatabaseManager, check_channel_validity, config, f
 from bot.utils.i18n import t
 from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 
-from .editing import GiveawayEditView, giveaway_is_closed
+from .editing import GiveawayEditView, giveaway_deadline, giveaway_is_closed
 from .modals import GiveawayCreateModal, GiveawayDraftState
-from .views import GiveawayCheckParticipantView, GiveawayPanelView, GiveawayParticipationView
+from .views import (
+    GiveawayCheckParticipantView, GiveawayPanelView, GiveawayParticipationView, format_participant_count,
+)
 
 
 class GiveawayCog(commands.Cog):
@@ -31,11 +33,6 @@ class GiveawayCog(commands.Cog):
 
         self.conf = config.get_config('giveaway')
         self.giveaway_channel_id = self.conf['giveaway_channel_id']
-        self.giveaway_embed_title_open = t('giveaway.giveaway_embed_title_open')
-        self.giveaway_embed_title_closed = t('giveaway.giveaway_embed_title_closed')
-        self.giveaway_embed_title_closed_deleted = t('giveaway.giveaway_embed_title_closed_deleted')
-        self.giveaway_embed_description_closed_deleted = t('giveaway.giveaway_embed_description_closed_deleted')
-        self.giveaway_embed_description_title = t('giveaway.giveaway_embed_description_title')
         self.giveaway_embed_end_label = t('giveaway.giveaway_embed_end_label')
         self.giveaway_embed_winner_title = t('giveaway.giveaway_embed_winner_title')
         self.giveaway_embed_no_winner = t('giveaway.giveaway_embed_no_winner')
@@ -55,118 +52,35 @@ class GiveawayCog(commands.Cog):
         await cancel_and_wait(self.check_giveaways)
 
     def giveaway_lock(self, giveaway_id):
-        return self._giveaway_locks.setdefault(str(giveaway_id), asyncio.Lock())
+        # SQLite stores a numeric ID even when a legacy panel includes leading zeroes.
+        key = str(giveaway_id).strip()
+        if key.isdecimal():
+            key = str(int(key))
+        return self._giveaway_locks.setdefault(key, asyncio.Lock())
 
     async def draw_winners(self, giveaway_id, winner_number):
-        # Fetch the participant_ids from the database
-        participant_ids = await self.fetch_participant_ids(giveaway_id)
-
-        # Check if there are any participants
-        if not participant_ids:
-            return []
-
-        # Draw the winners
-        winners = random.sample(participant_ids, min(winner_number, len(participant_ids)))
-
-        return winners
+        # Older panels may have recorded the same participant more than once.
+        ids = list(dict.fromkeys(await self.fetch_participant_ids(giveaway_id)))
+        return random.sample(ids, min(winner_number, len(ids)))
 
     @tasks.loop(seconds=30)
     async def check_giveaways(self):
-        if not self.bot.is_closed():
+        if self.bot.is_closed():
+            return
+        try:
+            giveaways = await self.fetch_all_giveaways(is_end=False)
+        except Exception:
+            logging.exception("Could not load active giveaways")
+            return
+
+        for giveaway_id, *_ in giveaways:
             try:
-                # logging.info("Checking giveaways...")
-                # Fetch all giveaways from the database
-                giveaways = await self.fetch_all_giveaways(is_end=False)
-
-                for giveaway in giveaways:
-                    async with self.giveaway_lock(giveaway[0]):
-                        current = await self.fetch_giveaway(giveaway[0])
-                        if current is None or current['is_end']:
-                            continue
-                        giveaway_record = current
-                        giveaway_id = current['giveaway_id']
-                        message_id = int(current['message_id'])
-                        winner_number = current['winner_number']
-                        prizes = current['prizes']
-                        end_time = datetime.datetime.fromisoformat(current['starttime']) + datetime.timedelta(
-                            minutes=current['duration'],
-                        )
-                        if datetime.datetime.now() >= end_time:
-                            # print(end_time)
-                            # The giveaway has ended
-                            # Fetch the giveaway message
-                            channel = self.bot.get_channel(self.giveaway_channel_id)
-                            if channel is None:
-                                logging.error("Couldn't find giveaway channel %s", fmt_channel(self.giveaway_channel_id))
-                            else:
-                                try:
-                                    # Try to fetch the giveaway message
-                                    message = await channel.fetch_message(message_id)
-                                except discord.NotFound:
-                                    logging.error(f"Couldn't find a message with the ID {message_id}")
-                                    # The message has been deleted
-                                    if datetime.datetime.now() >= end_time:
-                                        # The giveaway has ended
-                                        # Create a new end embed
-                                        embed = discord.Embed(
-                                            title=self.giveaway_embed_title_closed_deleted.format(giveaway_id),
-                                            description=self.giveaway_embed_description_closed_deleted,
-                                            color=discord.Color.red()
-                                        )
-
-                                        # Send the end embed
-                                        await channel.send(embed=embed)
-
-                                        # Mark the giveaway as ended in the database
-                                        await self.mark_giveaway_as_ended(giveaway_id)
-                                else:
-                                    # Draw the winners
-                                    winners = await self.draw_winners(giveaway_id, winner_number)
-
-                                    # Notify the winners
-                                    await self.notify_winners(winners, prizes, giveaway_id)
-
-                                    winner_mentions = self._format_winner_mentions(winners)
-                                    if self._uses_components_v2(giveaway_record):
-                                        participant_count = len(await self.fetch_participant_ids(giveaway_id))
-                                        giveaway_record['is_end'] = 1
-                                        giveaway_view = GiveawayPanelView(
-                                            self.bot,
-                                            giveaway_id,
-                                            self.giveaway_channel_id,
-                                            record=giveaway_record,
-                                            participant_count=participant_count,
-                                            status="ended",
-                                            winners=winner_mentions,
-                                            disabled=True,
-                                        )
-                                        giveaway_view.message_id = message_id
-                                        self.giveaways[giveaway_id] = giveaway_view
-                                        await self.edit_giveaway_panel_message(message, giveaway_view)
-                                    else:
-                                        if giveaway_id not in self.giveaways:
-                                            giveaway_view = GiveawayParticipationView(self.bot, giveaway_id,
-                                                                                      self.giveaway_channel_id)
-                                            giveaway_view.message_id = message_id
-                                            self.giveaways[giveaway_id] = giveaway_view
-
-                                        giveaway_view = self.giveaways[giveaway_id]
-                                        embed = message.embeds[0]
-                                        embed.title = self.giveaway_embed_end_label + embed.title
-                                        embed.color = discord.Color.red()
-                                        giveaway_view.disable_all_buttons()
-                                        embed.add_field(name=self.giveaway_embed_winner_title,
-                                                        value=", ".join(winner_mentions)
-                                                        if winner_mentions else self.giveaway_embed_no_winner,
-                                                        inline=False)
-                                        await message.edit(embed=embed, view=giveaway_view)
-
-                                    # Update the results to the database after the public panel is repainted.
-                                    await self.update_giveaway(giveaway_id, winners)
-
-            except Exception as e:
-                # print(f"An error occurred in check_giveaways: {e}")
-                logging.error(f"An error occurred in check_giveaways: {e}")
+                async with self.giveaway_lock(giveaway_id):
+                    record = await self.fetch_giveaway(giveaway_id)
+                    if record and not record['is_end'] and giveaway_is_closed(record):
+                        await self._finish_locked(record, early=False)
+            except Exception:
+                logging.exception("Could not finish giveaway %s", giveaway_id)
 
     @check_giveaways.before_loop
     async def before_check_giveaways(self):
@@ -189,7 +103,7 @@ class GiveawayCog(commands.Cog):
             if winner_id is not None and winner_id != 0
         ]
 
-    async def _build_giveaway_panel_view(
+    def _build_giveaway_panel_view(
         self,
         giveaway_details,
         *,
@@ -197,7 +111,7 @@ class GiveawayCog(commands.Cog):
         winners=None,
         disabled=False,
     ):
-        participant_count = len(await self.fetch_participant_ids(giveaway_details['giveaway_id']))
+        participant_count = len(self._participants(giveaway_details))
         view = GiveawayPanelView(
             self.bot,
             giveaway_details['giveaway_id'],
@@ -211,10 +125,20 @@ class GiveawayCog(commands.Cog):
         view.message_id = giveaway_details['message_id']
         return view
 
+    @staticmethod
+    async def _edit_panel(message, embed, view):
+        # Retry an idempotent edit once, never a public post, replacement message or DM.
+        try:
+            await message.edit(embed=embed, view=view)
+        except discord.HTTPException as error:
+            if error.status < 500:
+                raise
+            await message.edit(embed=embed, view=view)
+
     async def edit_giveaway_panel_message(self, message, view):
         embed = view.format_embed()
         try:
-            await message.edit(embed=embed, view=view)
+            await self._edit_panel(message, embed, view)
             return message
         except discord.HTTPException as error:
             if not self._is_components_v2_edit_error(error):
@@ -232,11 +156,10 @@ class GiveawayCog(commands.Cog):
             replacement = await channel.send(embed=embed, view=view)
             view.message_id = replacement.id
             await self.db.update_giveaway_message_id(view.giveaway_id, replacement.id)
-            await self.db.save_giveaway_view(
-                view.giveaway_id,
-                view.giveaway_channel_id,
-                replacement.id,
-            )
+            if view.status == 'open':
+                await self.db.save_giveaway_view(
+                    view.giveaway_id, view.giveaway_channel_id, replacement.id,
+                )
             try:
                 await message.delete()
             except discord.HTTPException:
@@ -250,11 +173,6 @@ class GiveawayCog(commands.Cog):
     def _is_components_v2_edit_error(self, error: discord.HTTPException) -> bool:
         message = str(error).lower()
         return "components v2" in message or "is_components_v2" in message
-
-    async def update_giveaway(self, giveaway_id, winners):
-        logging.info(f"Updating giveaway {giveaway_id} with winners {winners}")
-        await self.db.update_giveaway_winners(giveaway_id, winners)
-        await self.cleanup_ended_giveaways()
 
     async def mark_giveaway_as_ended(self, giveaway_id):
         logging.info(f"Marking giveaway {giveaway_id} as ended")
@@ -305,35 +223,66 @@ class GiveawayCog(commands.Cog):
 
         # File will be automatically deleted when exiting the with block
 
-    async def add_participant_to_giveaway(self, giveaway_id, participant_id, interaction):
-        await self.db.add_participant(giveaway_id, participant_id)
+    @staticmethod
+    def _participants(record):
+        return [pid for pid in (record.get('participant_ids') or '').split(',') if pid]
 
-    async def remove_participant_from_giveaway(self, giveaway_id, participant_id):
-        await self.db.remove_participant(giveaway_id, participant_id)
-
-    async def check_participant_eligibility(self, giveaway_id, participant_id, interaction):
-        giveaway_record = await self.db.fetch_giveaway_requirements(giveaway_id)
-        if giveaway_record is None:
-            await interaction.response.send_message(
-                f"Giveaway {giveaway_id} does not exist in the giveaway table",
-                ephemeral=True,
+    async def change_participation(self, giveaway_id, participant_id, *, join):
+        async with self.giveaway_lock(giveaway_id):
+            record = await self.fetch_giveaway(giveaway_id)
+            if giveaway_is_closed(record):
+                return 'closed'
+            if join:
+                if str(participant_id) in self._participants(record):
+                    return 'already_joined'
+                if not await self.check_participant_eligibility(record, participant_id):
+                    return 'ineligible'
+            changed = await self.db.change_participant(
+                giveaway_id, participant_id, join=join, deadline=giveaway_deadline(record),
             )
+            if not changed:
+                return 'closed'
+            return 'joined' if join else 'left'
+
+    async def check_participant_eligibility(self, record, participant_id):
+        message_req = record['message_req'] or 0
+        reaction_req = record['reaction_req'] or 0
+        timespent_req = record['timespent_req'] or 0
+        if not any((message_req, reaction_req, timespent_req)):
+            return True
+        counters = await self.db.fetch_user_achievements(participant_id)
+        if counters is None:
             return False
-
-        reaction_req, message_req, timespent_req = giveaway_record
-
-        record = await self.db.fetch_user_achievements(participant_id)
-        if record is None:
-            await interaction.response.send_message(
-                f"User {participant_id} does not exist in the achievements table",
-                ephemeral=True,
-            )
-            return False
-
-        _, message_count, reaction_count, time_spent, _giveaway_count = record
+        _, message_count, reaction_count, time_spent, _giveaway_count = counters
         return (message_count >= message_req
                 and reaction_count >= reaction_req
                 and time_spent >= timespent_req)
+
+    async def refresh_participants(self, giveaway_id):
+        # The acknowledgement may have raced a draw, panel replacement or edit.
+        async with self.giveaway_lock(giveaway_id):
+            record = await self.fetch_giveaway(giveaway_id)
+            if giveaway_is_closed(record):
+                return
+            channel = self.bot.get_channel(self.giveaway_channel_id)
+            if channel is None:
+                logging.error("Giveaway channel %s not found", fmt_channel(self.giveaway_channel_id))
+                return
+            message = await channel.fetch_message(int(record['message_id']))
+            if self._uses_components_v2(record):
+                view = self._build_giveaway_panel_view(record)
+                self.giveaways[giveaway_id] = view
+                await self.edit_giveaway_panel_message(message, view)
+                return
+            embed = message.embeds[0]
+            for index, field in enumerate(embed.fields):
+                if field.name == t('giveaway.giveaway_embed_participants_title'):
+                    count = format_participant_count(
+                        len(self._participants(record)), t('giveaway.giveaway_embed_participants_text'),
+                    )
+                    embed.set_field_at(index, name=field.name, value=count, inline=True)
+                    await message.edit(embed=embed)
+                    break
 
     async def fetch_participant_ids(self, giveaway_id):
         return await self.db.fetch_participant_ids(giveaway_id)
@@ -341,14 +290,14 @@ class GiveawayCog(commands.Cog):
     async def fetch_winner_ids(self, giveaway_id):
         return await self.db.fetch_winner_ids(giveaway_id)
 
-    async def is_participant(self, giveaway_id, participant_id):
-        return await self.db.is_participant(giveaway_id, participant_id)
-
     async def get_participant_count(self, giveaway_id):
         participant_ids = await self.fetch_participant_ids(giveaway_id)
         return len(participant_ids)
 
     async def fetch_giveaway(self, giveaway_id):
+        # SQLite would also match e.g. "+1", "1.0" and "1e0" under different locks.
+        if not str(giveaway_id).strip().isdecimal():
+            return None
         return await self.db.fetch_giveaway(giveaway_id)
 
     @app_commands.command(
@@ -391,7 +340,7 @@ class GiveawayCog(commands.Cog):
             message = await channel.fetch_message(giveaway_details['message_id'])
 
             if self._uses_components_v2(giveaway_details):
-                view = await self._build_giveaway_panel_view(
+                view = self._build_giveaway_panel_view(
                     giveaway_details,
                     status="cancelled",
                     disabled=True,
@@ -432,62 +381,57 @@ class GiveawayCog(commands.Cog):
             return
         await interaction.response.defer()
         async with self.giveaway_lock(giveaway_id):
-            await self._end_giveaway_locked(interaction, giveaway_id)
-
-    async def _end_giveaway_locked(self, interaction, giveaway_id):
-        # Fetch the giveaway details from the database
-        giveaway_details = await self.fetch_giveaway(giveaway_id)
-
-        if giveaway_details is None:
-            # The giveaway does not exist
-            await interaction.followup.send(f"Giveaway {giveaway_id} does not exist.")
-        elif giveaway_details['is_end']:
-            # The giveaway has already ended
-            await interaction.followup.send(f"Giveaway {giveaway_id} has already ended.")
-        else:
-            # The giveaway is not ended, so end it early
-            # Draw the winners from the existing participants
-            winners = await self.draw_winners(giveaway_id, giveaway_details['winner_number'])
-
-            # Notify the winners
-            await self.notify_winners(winners, giveaway_details['prizes'], giveaway_id)
-
-            # Mark the giveaway as ended in the database and update the winners
-            await self.update_giveaway(giveaway_id, winners)
-
-            # Fetch the giveaway message
-            channel = self.bot.get_channel(self.giveaway_channel_id)
-            message = await channel.fetch_message(giveaway_details['message_id'])
-
-            winner_mentions = self._format_winner_mentions(winners)
-            if self._uses_components_v2(giveaway_details):
-                view = await self._build_giveaway_panel_view(
-                    giveaway_details,
-                    status="earlyended",
-                    winners=winner_mentions,
-                    disabled=True,
-                )
-                view.message_id = message.id
-                await self.edit_giveaway_panel_message(message, view)
+            record = await self.fetch_giveaway(giveaway_id)
+            if record is None:
+                reply = f"Giveaway {giveaway_id} does not exist."
+            elif record['is_end'] or not await self._finish_locked(record, early=True):
+                reply = f"Giveaway {giveaway_id} has already ended."
             else:
-                # Update the embed to indicate that the giveaway has ended early and display the winners
-                embed = message.embeds[0]
-                embed.title = self.giveaway_embed_earlyend_label + embed.title
-                embed.color = discord.Color.red()
+                reply = f"Giveaway {giveaway_id} has been ended early."
+        await interaction.followup.send(reply)
 
-                embed.add_field(name=self.giveaway_embed_winner_title,
-                                value=", ".join(winner_mentions)
-                                if winner_mentions else self.giveaway_embed_no_winner, inline=False)
+    async def _finish_locked(self, record, *, early):
+        giveaway_id = record['giveaway_id']
+        winners = await self.draw_winners(giveaway_id, record['winner_number'])
+        if not await self.db.update_giveaway_winners(giveaway_id, winners):
+            return False
 
-                # Create a new instance of GiveawayParticipationView and set the message_id attribute
-                view = GiveawayParticipationView(self.bot, giveaway_id, self.giveaway_channel_id)
-                view.message_id = message.id
-                view.disable_all_buttons()
+        record['is_end'] = 1
+        try:
+            await self.notify_winners(winners, record['prizes'], giveaway_id)
+        except Exception:
+            logging.exception("Giveaway %s settled but notifications failed", giveaway_id)
+        try:
+            await self._show_result(record, winners, early=early)
+        except Exception:
+            logging.exception("Giveaway %s settled but panel update failed", giveaway_id)
+        await self.cleanup_ended_giveaways()
+        return True
 
-                # Edit the message with the disabled view
-                await message.edit(embed=embed, view=view)
-
-            await interaction.followup.send(f"Giveaway {giveaway_id} has been ended early.")
+    async def _show_result(self, record, winners, *, early):
+        giveaway_id = record['giveaway_id']
+        channel = self.bot.get_channel(self.giveaway_channel_id)
+        if channel is None:
+            logging.error("Giveaway channel %s not found", fmt_channel(self.giveaway_channel_id))
+            return
+        message = await channel.fetch_message(int(record['message_id']))
+        mentions = self._format_winner_mentions(winners)
+        if self._uses_components_v2(record):
+            view = self._build_giveaway_panel_view(
+                record, status='earlyended' if early else 'ended', winners=mentions, disabled=True,
+            )
+            await self.edit_giveaway_panel_message(message, view)
+        else:
+            embed = message.embeds[0].copy()
+            prefix = self.giveaway_embed_earlyend_label if early else self.giveaway_embed_end_label
+            embed.title = prefix + embed.title
+            embed.add_field(name=self.giveaway_embed_winner_title,
+                            value=", ".join(mentions) or self.giveaway_embed_no_winner, inline=False)
+            embed.color = discord.Color.red()
+            view = GiveawayParticipationView(self.bot, giveaway_id, self.giveaway_channel_id)
+            view.message_id = message.id
+            view.disable_all_buttons()
+            await self._edit_panel(message, embed, view)
 
     @app_commands.command(
         name="ga_time_extend",
@@ -537,7 +481,7 @@ class GiveawayCog(commands.Cog):
 
             if self._uses_components_v2(giveaway_details):
                 giveaway_details['duration'] = new_duration
-                view = await self._build_giveaway_panel_view(giveaway_details)
+                view = self._build_giveaway_panel_view(giveaway_details)
                 view.message_id = message.id
                 await self.edit_giveaway_panel_message(message, view)
             else:
@@ -682,73 +626,54 @@ class GiveawayCog(commands.Cog):
 
     async def load_giveaways(self):
         records = await self.db.load_giveaway_views()
-        for giveaway_id, giveaway_channel_id, message_id in records:
-            # Fetch the giveaway message from Discord
-            channel = self.bot.get_channel(int(giveaway_channel_id))
-            if channel is None:
-                logging.error("Giveaway channel %s not found", fmt_channel(giveaway_channel_id))
-                continue
-
-            message = await channel.fetch_message(message_id)
-            giveaway_details = await self.fetch_giveaway(giveaway_id)
-            if giveaway_details is not None and self._uses_components_v2(giveaway_details):
-                view = await self._build_giveaway_panel_view(giveaway_details)
-            else:
-                view = GiveawayParticipationView(self.bot, giveaway_id, giveaway_channel_id)
-            view.message_id = message_id
-            self.giveaways[giveaway_id] = view
-
-            # Add the view to the message
-            if giveaway_details is not None and self._uses_components_v2(giveaway_details):
-                await self.edit_giveaway_panel_message(message, view)
-            else:
-                await message.edit(view=view)
+        for giveaway_id, giveaway_channel_id, _ in records:
+            try:
+                async with self.giveaway_lock(giveaway_id):
+                    record = await self.fetch_giveaway(giveaway_id)
+                    if giveaway_is_closed(record):
+                        continue
+                    channel = self.bot.get_channel(int(giveaway_channel_id))
+                    if channel is None:
+                        logging.error("Giveaway channel %s not found", fmt_channel(giveaway_channel_id))
+                        continue
+                    message = await channel.fetch_message(int(record['message_id']))
+                    if self._uses_components_v2(record):
+                        view = self._build_giveaway_panel_view(record)
+                        await self.edit_giveaway_panel_message(message, view)
+                    else:
+                        view = GiveawayParticipationView(self.bot, giveaway_id, giveaway_channel_id)
+                        view.message_id = message.id
+                        await message.edit(view=view)
+                    self.giveaways[giveaway_id] = view
+            except Exception:
+                logging.exception("Could not restore giveaway %s", giveaway_id)
 
     async def notify_winners(self, winners, prizes, giveaway_id):
-        giveaway_channel = self.bot.get_channel(self.giveaway_channel_id)
+        channel = self.bot.get_channel(self.giveaway_channel_id)
+        embed = None
+        if channel is not None:
+            try:
+                if winners:
+                    await channel.send(self.giveaway_win_public_message.format(
+                        winner_mentions=', '.join(self._format_winner_mentions(winners)), prizes=prizes,
+                    ))
+                    record = await self.fetch_giveaway(giveaway_id)
+                    message = await channel.fetch_message(int(record['message_id']))
+                    if message.embeds:
+                        embed = message.embeds[0].copy()
+                        embed.color = discord.Color.green()
+                else:
+                    await channel.send(self.giveaway_fail_message.format(prizes=prizes))
+            except discord.HTTPException:
+                logging.exception("Could not announce or fetch giveaway %s", giveaway_id)
 
-        # Create a list of mentions for all winners
-        winner_mentions = [f"<@{winner_id}>" if winner_id is not None and winner_id != 0 else None for
-                           winner_id in winners]
-
-        if winners:
-            # Send a message in the giveaway channel congratulating all winners
-            await giveaway_channel.send(
-                self.giveaway_win_public_message.format(winner_mentions=', '.join(winner_mentions),
-                                                        prizes=prizes))
-
-            # Fetch the giveaway details from the database
-            giveaway_details = await self.fetch_giveaway(giveaway_id)
-            # Fetch the giveaway message
-            channel = self.bot.get_channel(self.giveaway_channel_id)
-            message = await channel.fetch_message(giveaway_details['message_id'])
-
-            # Get the final version of the embed from legacy giveaway messages.
-            embed = None
-            if message.embeds:
-                embed = message.embeds[0]
-                embed.color = discord.Color.green()
-
-            # Send a private message to each winner
-            for winner_id in winners:
-                winner = await self.bot.fetch_user(winner_id)
-                # print(winner_id, winner)
-                if winner is None:
-                    continue
-
-                try:
-                    await winner.send(
-                        self.giveaway_win_private_message.format(prizes=prizes),
-                        embed=embed,
-                    )
-                except discord.Forbidden:
-                    logging.info(
-                        "Could not send giveaway DM to %s; private messages may be disabled.",
-                        fmt_user(winner),
-                    )
-        else:
-            # No winners, send a message in the giveaway channel
-            await giveaway_channel.send(self.giveaway_fail_message.format(prizes=prizes))
+        for winner_id in winners:
+            winner = None
+            try:
+                winner = await self.bot.fetch_user(int(winner_id))
+                await winner.send(self.giveaway_win_private_message.format(prizes=prizes), embed=embed)
+            except discord.HTTPException:
+                logging.warning("Could not send giveaway %s DM to %s", giveaway_id, fmt_user(winner or winner_id))
 
     @commands.Cog.listener()
     async def on_ready(self):

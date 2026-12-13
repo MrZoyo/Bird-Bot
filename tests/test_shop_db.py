@@ -52,9 +52,11 @@ def test_shop_balance_checkin_makeup_and_embed_state(tmp_path):
             assert await db.get_makeup_count_this_month(42) == 1
             assert await db.get_remaining_makeup_count(42) == 1
 
-            assert await db.create_checkin_embed_record(10, 20, today) is True
+            assert await db.create_checkin_embed_record(10, 18, makeup_date)
+            assert await db.create_checkin_embed_record(10, 19, today)
+            assert await db.create_checkin_embed_record(10, 20, today)
             embeds = await db.get_active_checkin_embeds()
-            assert len(embeds) == 1
+            assert [embed["message_id"] for embed in embeds] == [20]
             embed_id = embeds[0]["id"]
 
             assert await db.update_embed_checkin_stats(embed_id, 42) is True

@@ -7,6 +7,16 @@
 
 This file preserves the release notes that previously lived at the bottom of `README.md`. Entries describe the code at the time of each release; current runtime behavior is documented in [FEATURES.md](FEATURES.md).
 
+## 2.2.1 — 2026-12-13
+
+- Serialize entries and withdrawals from both giveaway panels. Close entries at the deadline and allow newcomers into unrestricted draws. Early and scheduled draws save one result before posting it. Delivery failures cannot change the winners. Use `/ga_cancel` to cancel a draw. Deleting its message alone leaves it active.
+- Use current ticket permissions at submission and hide new audit channels by default. Both member lookup commands respect voice channel visibility.
+- Check private room expiry at the configured local time. Calculate charges from whole seconds, round down to whole points and pause quotes if voice time is unavailable. Fix monthly check-in and streak rankings and prevent duplicate achievement adjustments.
+- Preserve soundboard permissions during room locking. Verify missing rooms and role panels before dropping registrations. Skip invite cleanup when access is uncertain and retire old check-in panels on replacement.
+- Send mute notices after success and label advance ban notices as pending. Isolate welcome DMs from image failures, retry undelivered spy roles without reshuffling and validate entire dice expressions and roll totals. Include uncategorized rooms in voice statistics and limit log requests to 1–1,000 lines.
+
+No schema or dependency changes. Preserve server overrides and merge locale updates for tickets, private rooms, status, SpyMode, dice and moderation.
+
 ## 2.2.0 — 2026-12-12
 
 ### Tickets and moderation

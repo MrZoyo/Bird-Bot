@@ -1,10 +1,12 @@
 import asyncio
 from dataclasses import dataclass
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import discord
 import pytest
 
-from bot.cogs.voice_channel import views as voice_views
+from bot.cogs.voice_channel import VoiceStateCog, views as voice_views
 from bot.cogs.voice_channel.views import RoomControlPanelView
 
 
@@ -175,16 +177,21 @@ def _build_view(monkeypatch, events, *, soundboard_enabled=True, room_type="publ
 def test_room_access_updates_permissions_db_and_panel(monkeypatch, initial, action, expected, connect, color, feedback):
     async def scenario():
         events = []
-        view, _, voice_channel, creator, db = _build_view(monkeypatch, events, room_type=initial)
+        view, _, voice_channel, creator, db = _build_view(
+            monkeypatch, events, room_type=initial, soundboard_enabled=False,
+        )
+        voice_channel._overwrite.update(use_soundboard=False, view_channel=True)
         panel_message = FakePanelMessage(events)
         interaction = FakeInteraction(user=creator, message=panel_message, events=events)
 
         await getattr(view, action)(interaction)
 
         assert [event[0] for event in events] == [
-            "defer", "set_permissions", "db_set_room_type", "panel_edit", "followup",
+            "defer", "overwrites_for", "set_permissions", "db_set_room_type", "panel_edit", "followup",
         ]
-        assert voice_channel.permission_calls[0]["connect"] is connect
+        assert voice_channel.permission_calls[0]["overwrite"].values == {
+            "use_soundboard": False, "view_channel": True, "connect": connect,
+        }
         assert db.room_type_updates == [(222, expected)]
         assert view.room_type == expected
         assert panel_message.edits[0]["embed"].color.value == color
@@ -271,5 +278,44 @@ def test_soundboard_button_rejects_non_owner_before_channel_lookup(monkeypatch):
         ]
         assert voice_channel.permission_calls == []
         assert db.soundboard_updates == []
+
+    asyncio.run(scenario())
+
+
+def test_cleanup_rechecks_occupancy_and_verifies_missing_channels():
+    async def scenario():
+        room = SimpleNamespace(
+            id=1, category=None, voice_states={}, guild=SimpleNamespace(unavailable=False), delete=AsyncMock(),
+        )
+
+        async def exists(channel_id):
+            room.voice_states[42] = object()
+            return True
+
+        cog = object.__new__(VoiceStateCog)
+        cog.db = SimpleNamespace(
+            exists=exists, fetch_all_channel_ids=AsyncMock(return_value=[1, 2, 3, 4]),
+            delete_temp_channel=AsyncMock(),
+        )
+        cog.bot = SimpleNamespace(
+            get_channel=lambda channel_id: room if channel_id == 1 else None,
+            fetch_channel=AsyncMock(side_effect=[
+                discord.HTTPException(SimpleNamespace(status=503, reason="busy"), "busy"),
+                object(),
+                discord.NotFound(SimpleNamespace(status=404, reason="gone"), "gone"),
+            ]),
+        )
+        cog.restore_control_panels = AsyncMock()
+        await cog.on_ready()
+        room.delete.assert_not_awaited()
+        cog.db.delete_temp_channel.assert_not_awaited()
+        await cog.cleanup_task()
+        cog.db.delete_temp_channel.assert_awaited_once_with(4)
+
+        room.voice_states.clear()
+        cog.db.exists = AsyncMock(return_value=True)
+        await cog.cleanup_channel(room.id)
+        room.delete.assert_awaited_once()
+        cog.db.delete_temp_channel.assert_awaited_with(room.id)
 
     asyncio.run(scenario())
