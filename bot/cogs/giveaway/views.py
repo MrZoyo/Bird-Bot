@@ -11,6 +11,12 @@ from bot.utils.i18n import t
 INLINE_SPACER_VALUE = "\u200b"
 
 
+def winner_pages(mentions):
+    # 40 mentions of up to 20 decimal digits each fit in one 1024-character field.
+    for index in range(0, len(mentions), 40):
+        yield ', '.join(mentions[index:index + 40])
+
+
 def add_lead_and_three_stat_fields(
     embed: discord.Embed,
     lead_label: str,
@@ -90,6 +96,7 @@ class GiveawayParticipationView(ui.View):
             'left': t('giveaway.giveaway_leave_message'),
             'ineligible': t('giveaway.giveaway_not_access_message'),
             'closed': t('giveaway.giveaway_end_message'),
+            'unavailable': t('giveaway.eligibility_unavailable'),
         }
         await interaction.followup.send(messages[result], ephemeral=True, **options)
         if result in {'joined', 'left'}:
@@ -194,10 +201,10 @@ class GiveawayPanelView(GiveawayParticipationView):
                 value=description,
                 inline=False,
             )
-        if winners:
+        for page in winner_pages(winners):
             embed.add_field(
                 name=self.giveaway_embed_winner_title,
-                value=', '.join(winners),
+                value=page,
                 inline=False,
             )
 
@@ -265,66 +272,36 @@ class GiveawayCheckParticipantView(ui.View):
         self.participant_ids = participant_ids
         self.current_page = 0
         self.items_per_page = 50
-        self.message = None
+        self.page_count = (len(participant_ids) + self.items_per_page - 1) // self.items_per_page
 
         self.previous_button = ui.Button(style=discord.ButtonStyle.blurple, label="Previous", disabled=True)
-        self.next_button = ui.Button(style=discord.ButtonStyle.green,
-                                     label="Next",
-                                     disabled=len(participant_ids) <= self.items_per_page)
-
+        self.next_button = ui.Button(style=discord.ButtonStyle.green, label="Next", disabled=self.page_count <= 1)
         self.previous_button.callback = self.previous_page
         self.next_button.callback = self.next_page
-
         self.add_item(self.previous_button)
         self.add_item(self.next_button)
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return True
-
     async def previous_page(self, interaction: discord.Interaction):
-        await interaction.response.defer()
-        self.current_page -= 1
-        await self.update_buttons()
-        await interaction.edit_original_response(embed=self.format_page(), view=self)
+        await self._move(interaction, -1)
 
     async def next_page(self, interaction: discord.Interaction):
+        await self._move(interaction, 1)
+
+    async def _move(self, interaction: discord.Interaction, step: int):
         await interaction.response.defer()
-        self.current_page += 1
-        await self.update_buttons()
+        self.current_page = max(0, min(self.current_page + step, self.page_count - 1))
+        self.previous_button.disabled = self.current_page == 0
+        self.next_button.disabled = self.current_page == self.page_count - 1
         await interaction.edit_original_response(embed=self.format_page(), view=self)
 
-    async def update_buttons(self):
-        max_pages = self.get_max_pages()  # Ensure you calculate it fresh
-        self.previous_button.disabled = self.current_page == 0
-        self.next_button.disabled = self.current_page >= max_pages - 1
-        if self.message:
-            await self.message.edit(view=self)
-
-    def get_max_pages(self):
-        return (len(self.participant_ids) - 1) // self.items_per_page + 1
-
     def format_page(self):
-        # Create an Embed object
-        embed_title = f"Participants for Giveaway ID: {self.giveaway_id}"
-        embed = discord.Embed(title=embed_title, color=discord.Color.blue())
-
-        # Calculate the range of participants for the current page
-        start_index = self.current_page * self.items_per_page
-        end_index = start_index + self.items_per_page
-
-        # Get the participants for the current page
-        current_page_participants = self.participant_ids[start_index:end_index]
-
-        message = ""
-
-        # Add the participants to the Embed object
-        for i, participant_id in enumerate(current_page_participants, start=start_index + 1):
-            message += f"{i}. <@{participant_id}>\n"
-
-        embed.description = message
-
-        # Add the page number to the footer
+        start = self.current_page * self.items_per_page
+        page = self.participant_ids[start:start + self.items_per_page]
+        embed = discord.Embed(
+            title=f"Participants for Giveaway ID: {self.giveaway_id}",
+            description="".join(f"{i}. <@{uid}>\n" for i, uid in enumerate(page, start + 1)),
+            color=discord.Color.blue(),
+        )
         embed.set_footer(
-            text=f"Page {self.current_page + 1}/{self.get_max_pages()} | Total Participants: {len(self.participant_ids)}")
-
+            text=f"Page {self.current_page + 1}/{self.page_count} | Total Participants: {len(self.participant_ids)}")
         return embed

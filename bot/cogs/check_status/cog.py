@@ -19,14 +19,40 @@ from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 from .views import MemberPositionView
 
 
-def _voice_counts(guild):
+def _voice_counts(guild, viewer=None):
     counts = defaultdict(lambda: {"people": 0, "channels": 0})
     for channel in guild.voice_channels:
+        if viewer is not None and not channel.permissions_for(viewer).view_channel:
+            continue
         if people := len(channel.members):
-            category = channel.category.name if channel.category else t("checkstatus.uncategorized")
+            parent = channel.category
+            if parent and viewer is not None and not parent.permissions_for(viewer).view_channel:
+                parent = None
+            category = parent.name if parent else t("checkstatus.uncategorized")
             counts[category]["people"] += people
             counts[category]["channels"] += 1
     return counts, sum(c["people"] for c in counts.values()), sum(c["channels"] for c in counts.values())
+
+
+def _member_list(members):
+    names = [member.display_name for member in members]
+    if not names:
+        return "—"
+    text = "\n".join(names)
+    # Discord caps a field at 1024 characters. Preserve whole names, including emoji.
+    if len(text.encode("utf-16-le")) <= 2048:
+        return text
+    shown = []
+    used = 0
+    for name in names:
+        suffix = t("checkstatus.more_members", count=len(names) - len(shown) - 1)
+        size = len(name.encode("utf-16-le")) + 2
+        if used + size + len(suffix.encode("utf-16-le")) > 2048:
+            break
+        shown.append(name)
+        used += size
+    shown.append(t("checkstatus.more_members", count=len(names) - len(shown)))
+    return "\n".join(shown)
 
 
 def _log_tail(path, lines):
@@ -169,6 +195,9 @@ class CheckStatusCog(commands.Cog):
     )
     async def print_voice_status(self, interaction: discord.Interaction, date: str):
         """Generates line graphs for the number of people and channels on a specific date, month, or year."""
+        if interaction.guild_id != self.guild_id:
+            await interaction.response.send_message(t("checkstatus.guild_only"), ephemeral=True)
+            return
         await interaction.response.defer()
         try:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
@@ -274,18 +303,22 @@ class CheckStatusCog(commands.Cog):
     @discord.app_commands.command(
         name="check_voice_status",
         description=locale_str(
-            "Return voice channel / member counts by category",
+            "Privately show counts for voice channels you can see",
             key="checkstatus.check_voice_status.description",
         ),
     )
     async def check_voice_status(self, interaction: discord.Interaction):
         """Returns the number of people and active channels in each category and the total numbers."""
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         try:
-            category_counts, total_people, total_channels = _voice_counts(interaction.guild)
+            category_counts, total_people, total_channels = _voice_counts(interaction.guild, interaction.user)
 
             embed = discord.Embed(title=t('checkstatus.voice_stats_title'), color=discord.Color.blue())
-            for category, counts in category_counts.items():
+            # Leave two fields for totals. Summarize overflow without exposing hidden rooms.
+            for index, (category, counts) in enumerate(category_counts.items()):
+                if index == 23:
+                    embed.set_footer(text=t("checkstatus.more_categories", count=len(category_counts) - index))
+                    break
                 embed.add_field(
                     name=category,
                     value=t(
@@ -305,7 +338,7 @@ class CheckStatusCog(commands.Cog):
                 value=t('checkstatus.voice_stats_total_channels_value', count=total_channels),
                 inline=False,
             )
-            await interaction.followup.send(embed=embed)
+            await interaction.followup.send(embed=embed, ephemeral=True)
         except Exception as e:
             await interaction.followup.send(
                 t('checkstatus.error_generic', error=str(e)), ephemeral=True,
@@ -327,7 +360,6 @@ class CheckStatusCog(commands.Cog):
             fmt_user(interaction.user),
         )
 
-        members_in_channel = [m.display_name for m in channel.members]
         vc_url_direct = f"https://discord.com/channels/{member.guild.id}/{channel.id}"
 
         embed = discord.Embed(
@@ -341,7 +373,7 @@ class CheckStatusCog(commands.Cog):
         )
         embed.add_field(
             name=t('checkstatus.current_channel_members_message'),
-            value="\n".join(members_in_channel),
+            value=_member_list(channel.members),
             inline=False,
         )
 

@@ -1,5 +1,4 @@
 import asyncio
-import datetime
 import logging
 import random
 import tempfile
@@ -17,7 +16,7 @@ from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 from .editing import GiveawayEditView, giveaway_deadline, giveaway_is_closed
 from .modals import GiveawayCreateModal, GiveawayDraftState
 from .views import (
-    GiveawayCheckParticipantView, GiveawayPanelView, GiveawayParticipationView, format_participant_count,
+    GiveawayCheckParticipantView, GiveawayPanelView, GiveawayParticipationView, format_participant_count, winner_pages,
 )
 
 
@@ -235,7 +234,10 @@ class GiveawayCog(commands.Cog):
             if join:
                 if str(participant_id) in self._participants(record):
                     return 'already_joined'
-                if not await self.check_participant_eligibility(record, participant_id):
+                eligible = await self.check_participant_eligibility(record, participant_id)
+                if eligible is None:
+                    return 'unavailable'
+                if not eligible:
                     return 'ineligible'
             changed = await self.db.change_participant(
                 giveaway_id, participant_id, join=join, deadline=giveaway_deadline(record),
@@ -250,7 +252,13 @@ class GiveawayCog(commands.Cog):
         timespent_req = record['timespent_req'] or 0
         if not any((message_req, reaction_req, timespent_req)):
             return True
-        counters = await self.db.fetch_user_achievements(participant_id)
+        if not self.bot.get_cog('AchievementCog'):
+            return None
+        try:
+            counters = await self.db.fetch_user_achievements(participant_id)
+        except Exception:
+            logging.exception("Cannot check giveaway eligibility for %s", fmt_user(participant_id))
+            return None
         if counters is None:
             return False
         _, message_count, reaction_count, time_spent, _giveaway_count = counters
@@ -425,8 +433,8 @@ class GiveawayCog(commands.Cog):
             embed = message.embeds[0].copy()
             prefix = self.giveaway_embed_earlyend_label if early else self.giveaway_embed_end_label
             embed.title = prefix + embed.title
-            embed.add_field(name=self.giveaway_embed_winner_title,
-                            value=", ".join(mentions) or self.giveaway_embed_no_winner, inline=False)
+            for page in winner_pages(mentions or [self.giveaway_embed_no_winner]):
+                embed.add_field(name=self.giveaway_embed_winner_title, value=page, inline=False)
             embed.color = discord.Color.red()
             view = GiveawayParticipationView(self.bot, giveaway_id, self.giveaway_channel_id)
             view.message_id = message.id
@@ -451,52 +459,78 @@ class GiveawayCog(commands.Cog):
         ),
     )
     async def extend_giveaway(self, interaction: discord.Interaction, giveaway_id: str, time: int):
-        if not await check_channel_validity(interaction, ephemeral=False):
+        if not await check_channel_validity(interaction):
             return
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         async with self.giveaway_lock(giveaway_id):
             await self._extend_giveaway_locked(interaction, giveaway_id, time)
 
     async def _extend_giveaway_locked(self, interaction, giveaway_id, time):
-        # Fetch the giveaway details from the database
-        giveaway_details = await self.fetch_giveaway(giveaway_id)
+        current = await self.fetch_giveaway(giveaway_id)
+        if giveaway_is_closed(current):
+            await interaction.followup.send(t('giveaway.giveaway_edit_closed_message'), ephemeral=True)
+            return
+        proposed = {**current, 'duration': current['duration'] + time}
+        try:
+            deadline = format_dt(giveaway_deadline(proposed), style='F') if time > 0 else None
+        except (OverflowError, OSError, ValueError):
+            deadline = None
+        if not deadline:
+            await interaction.followup.send(t('giveaway.extension_invalid'), ephemeral=True)
+            return
+        if not await self.db.update_giveaway_settings(
+            current, {'duration': proposed['duration']}, deadline=giveaway_deadline(current),
+        ):
+            await interaction.followup.send(t('giveaway.giveaway_edit_stale_message'), ephemeral=True)
+            return
 
-        if giveaway_details is None:
-            # The giveaway does not exist
-            await interaction.followup.send(f"Giveaway {giveaway_id} does not exist.")
-        elif giveaway_details['is_end']:
-            # The giveaway has already ended
-            await interaction.followup.send(f"Giveaway {giveaway_id} has already ended.")
-        else:
-            # The giveaway is not ended, so extend its time
-            # Extend the duration of the giveaway by the specified time
-            new_duration = giveaway_details['duration'] + time
+        if await self._refresh_deadline(proposed):
+            await interaction.followup.send(t('giveaway.extension_saved', giveaway_id=giveaway_id, deadline=deadline))
+            return
 
-            # Update the giveaway in the database with the new duration
-            await self.update_giveaway_duration(giveaway_id, new_duration)
+        async def retry(request):
+            if request.user.id != interaction.user.id:
+                await request.response.send_message(t('giveaway.giveaway_edit_owner_only_message'), ephemeral=True)
+                return
+            if not await check_channel_validity(request):
+                return
+            await request.response.defer()
+            async with self.giveaway_lock(giveaway_id):
+                latest = await self.fetch_giveaway(giveaway_id)
+                if giveaway_is_closed(latest):
+                    await request.edit_original_response(content=t('giveaway.giveaway_edit_closed_message'), view=None)
+                elif await self._refresh_deadline(latest):
+                    await request.edit_original_response(content=t('giveaway.refresh_done'), view=None)
+                else:
+                    await request.followup.send(t('giveaway.refresh_failed'), ephemeral=True)
 
-            # Fetch the giveaway message
+        button = discord.ui.Button(label=t('giveaway.refresh_button'))
+        button.callback = retry
+        await interaction.followup.send(
+            t('giveaway.extension_pending', giveaway_id=giveaway_id, deadline=deadline),
+            view=discord.ui.View().add_item(button), ephemeral=True,
+        )
+
+    async def _refresh_deadline(self, record):
+        try:
             channel = self.bot.get_channel(self.giveaway_channel_id)
-            message = await channel.fetch_message(giveaway_details['message_id'])
-
-            if self._uses_components_v2(giveaway_details):
-                giveaway_details['duration'] = new_duration
-                view = self._build_giveaway_panel_view(giveaway_details)
-                view.message_id = message.id
+            if channel is None:
+                return False
+            message = await channel.fetch_message(int(record['message_id']))
+            if self._uses_components_v2(record):
+                view = self._build_giveaway_panel_view(record)
                 await self.edit_giveaway_panel_message(message, view)
             else:
-                # Update the embed to indicate that the giveaway time has been extended
-                embed = message.embeds[0]
-                embed.title = embed.title + self.giveaway_embed_time_extend_label
+                embed = message.embeds[0].copy()
+                if not embed.title.endswith(self.giveaway_embed_time_extend_label):
+                    embed.title += self.giveaway_embed_time_extend_label
                 embed.set_field_at(1, name=self.giveaway_embed_timeend_title,
-                                   value=format_dt(datetime.datetime.now() + datetime.timedelta(minutes=new_duration),
-                                                   style='R'), inline=True)
-
-                # Update the message
+                                   value=format_dt(giveaway_deadline(record), style='R'), inline=True)
                 await message.edit(embed=embed)
-
-            await interaction.followup.send(f"Giveaway {giveaway_id} time has been extended by {time} minutes.",
-                                                    )
+            return True
+        except Exception:
+            logging.exception("Could not display deadline for giveaway %s", record['giveaway_id'])
+            return False
 
     @app_commands.command(
         name="ga_participant",
@@ -515,32 +549,19 @@ class GiveawayCog(commands.Cog):
         if not await check_channel_validity(interaction, ephemeral=False):
             return
 
-        # Fetch the giveaway details from the database
-        giveaway_details = await self.fetch_giveaway(giveaway_id)
-
-        if giveaway_details is None:
-            # The giveaway does not exist
+        if await self.fetch_giveaway(giveaway_id) is None:
             await interaction.response.send_message(f"Giveaway {giveaway_id} does not exist.")
-
             return
 
-        else:
-            # Fetch all participant IDs for the giveaway
-            participant_ids = await self.fetch_participant_ids(giveaway_id)
+        participant_ids = await self.fetch_participant_ids(giveaway_id)
+        if not participant_ids:
+            await interaction.response.send_message(f"No participants found for giveaway {giveaway_id}.")
+            return
 
-            if not participant_ids:
-                await interaction.response.send_message(f"No participants found for giveaway {giveaway_id}.",
-                                                        )
-                return
-
-            # Create an instance of GiveawayCheckParticipantView
-            participant_view = GiveawayCheckParticipantView(giveaway_id, participant_ids)
-
-            # Send a message with the GiveawayCheckParticipantView instance as the view
-            message = await interaction.response.send_message(content=f"Participants for giveaway {giveaway_id}:",
-                                                              embed=participant_view.format_page(),
-                                                              view=participant_view)
-            participant_view.message = message
+        view = GiveawayCheckParticipantView(giveaway_id, participant_ids)
+        await interaction.response.send_message(
+            content=f"Participants for giveaway {giveaway_id}:", embed=view.format_page(), view=view,
+        )
 
     @app_commands.command(
         name="ga_change",
@@ -585,44 +606,36 @@ class GiveawayCog(commands.Cog):
     )
     async def ga_sendtowinner(self, interaction: discord.Interaction, giveaway_id: str, message: str):
         """ Send a message to all winners of a giveaway"""
-        if not await check_channel_validity(interaction, ephemeral=False):
+        if not await check_channel_validity(interaction):
             return
-        # Fetch all winner IDs for the giveaway
+        await interaction.response.defer(ephemeral=True)
+        if not message.strip() or len(message.encode('utf-16-le')) > 4000:
+            await interaction.followup.send(t('giveaway.dm_invalid'), ephemeral=True)
+            return
         winner_ids = await self.fetch_winner_ids(giveaway_id)
-
         if not winner_ids:
-            await interaction.response.send_message(f"No winners found for giveaway {giveaway_id}.")
+            await interaction.followup.send(t('giveaway.giveaway_embed_no_winner'), ephemeral=True)
             return
-        else:
-            failed_to_send = []
-            # Iterate over the winners
-            for winner_id in winner_ids:
-                try:
-                    winner = await self.bot.fetch_user(winner_id)
-                    await winner.send(content=message)
-                except discord.errors.Forbidden:
-                    failed_to_send.append(winner_id)
-                    continue
-
-            if failed_to_send:
-                # Handle the case where some messages could not be sent
-                failed_mentions = ', '.join([f'<@{user_id}>' for user_id in failed_to_send])
-                await interaction.response.send_message(f"Failed to send message to the following users: {failed_mentions} in giveaway {giveaway_id}. Message: {message}")
-            else:
-                await interaction.response.send_message(f"Message sent to all winners of giveaway {giveaway_id}. Message: {message}")
+        failed = []
+        for winner_id in winner_ids:
+            try:
+                winner = await self.bot.fetch_user(winner_id)
+                await winner.send(content=message)
+            except (discord.HTTPException, OSError):
+                failed.append(winner_id)
+        await interaction.followup.send(
+            t('giveaway.dm_summary', sent=len(winner_ids) - len(failed), failed=len(failed)), ephemeral=True,
+        )
+        for page in winner_pages(self._format_winner_mentions(failed)):
+            await interaction.followup.send(t('giveaway.dm_failed', users=page), ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
 
     async def update_giveaway_description(self, giveaway_id, new_description):
         await self.db.update_giveaway_description(giveaway_id, new_description)
 
-    async def update_giveaway_duration(self, giveaway_id, new_duration):
-        await self.db.update_giveaway_duration(giveaway_id, new_duration)
-
     async def cleanup_ended_giveaways(self):
         logging.info("Cleaning up ended giveaways...")
         await self.db.cleanup_ended_giveaway_views()
-
-    async def save_giveaways(self, giveaway_id, view):
-        await self.db.save_giveaway_view(giveaway_id, view.giveaway_channel_id, view.message_id)
 
     async def load_giveaways(self):
         records = await self.db.load_giveaway_views()
@@ -652,27 +665,30 @@ class GiveawayCog(commands.Cog):
         channel = self.bot.get_channel(self.giveaway_channel_id)
         embed = None
         if channel is not None:
-            try:
-                if winners:
-                    await channel.send(self.giveaway_win_public_message.format(
-                        winner_mentions=', '.join(self._format_winner_mentions(winners)), prizes=prizes,
-                    ))
+            pages = winner_pages(self._format_winner_mentions(winners)) if winners else [None]
+            for index, page in enumerate(pages, 1):
+                try:
+                    text = (self.giveaway_win_public_message.format(winner_mentions=page, prizes=prizes)
+                            if page else self.giveaway_fail_message.format(prizes=prizes))
+                    await channel.send(text)
+                except (discord.HTTPException, OSError):
+                    logging.exception("Could not announce giveaway %s page %s", giveaway_id, index)
+            if winners:
+                try:
                     record = await self.fetch_giveaway(giveaway_id)
                     message = await channel.fetch_message(int(record['message_id']))
                     if message.embeds:
                         embed = message.embeds[0].copy()
                         embed.color = discord.Color.green()
-                else:
-                    await channel.send(self.giveaway_fail_message.format(prizes=prizes))
-            except discord.HTTPException:
-                logging.exception("Could not announce or fetch giveaway %s", giveaway_id)
+                except (discord.HTTPException, OSError):
+                    logging.exception("Could not fetch giveaway %s for DMs", giveaway_id)
 
         for winner_id in winners:
             winner = None
             try:
                 winner = await self.bot.fetch_user(int(winner_id))
                 await winner.send(self.giveaway_win_private_message.format(prizes=prizes), embed=embed)
-            except discord.HTTPException:
+            except (discord.HTTPException, OSError):
                 logging.warning("Could not send giveaway %s DM to %s", giveaway_id, fmt_user(winner or winner_id))
 
     @commands.Cog.listener()

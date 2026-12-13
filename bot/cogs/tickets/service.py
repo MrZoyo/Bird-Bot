@@ -100,7 +100,7 @@ class TicketService:
         )
         await notifications.send_dm(creator, thread.guild.id, thread.id, dm)
 
-    async def _admin_command_ticket(self, interaction: discord.Interaction, closed_message: str) -> dict | None:
+    async def _admin_command_ticket(self, interaction: discord.Interaction, *, closing=False) -> dict | None:
         """Both slash actions require a ticket admin, including /tickets_close."""
         thread = interaction.channel
         if not isinstance(thread, discord.Thread):
@@ -109,8 +109,8 @@ class TicketService:
             error = t('tickets.messages.ticket_already_closed')
         elif not (ticket := await self.cog.db_manager.fetch_ticket(thread.id)):
             error = t('tickets.messages.ticket_thread_not_found')
-        elif ticket['is_closed']:
-            error = closed_message
+        elif ticket['is_closed'] and not closing:
+            error = t('tickets.messages.ticket_closed_no_modify')
         elif not await self.cog.is_admin_for_type(interaction.user, ticket['type_name']):
             error = t('tickets.messages.ticket_admin_only')
         else:
@@ -121,7 +121,7 @@ class TicketService:
     async def accept(self, interaction: discord.Interaction, *, panel: TicketThreadView | None = None):
         actor = interaction.user
         if panel is None:
-            ticket = await self._admin_command_ticket(interaction, t('tickets.messages.ticket_closed_no_modify'))
+            ticket = await self._admin_command_ticket(interaction)
             if not ticket:
                 return
             thread_id = interaction.channel.id
@@ -208,32 +208,43 @@ class TicketService:
     async def close(self, interaction: discord.Interaction, reason: str, *,
                     panel_thread: discord.Thread | None = None):
         """The panel permits self-service closure. Slash closure requires admin rights."""
+        thread = panel_thread or interaction.channel
         if panel_thread is None:
-            ticket = await self._admin_command_ticket(interaction, t('tickets.messages.ticket_already_closed'))
+            ticket = await self._admin_command_ticket(interaction, closing=True)
             if not ticket:
                 return
-            thread = interaction.channel
         else:
-            thread = panel_thread
-            ticket = None
             if thread.archived:
                 await interaction.response.send_message(t('tickets.messages.ticket_already_closed'), ephemeral=True)
                 return
+            ticket = await self.cog.db_manager.fetch_ticket(thread.id)
+            if not ticket:
+                await interaction.response.send_message(t('tickets.messages.ticket_thread_not_found'), ephemeral=True)
+                return
 
         actor = interaction.user
-        if not await self.cog.db_manager.close_ticket(thread.id, actor.id, reason):
+        first = not ticket['is_closed']
+        if first and not await self.cog.db_manager.close_ticket(thread.id, actor.id, reason):
             await interaction.response.send_message(t('tickets.messages.ticket_close_stats_error'), ephemeral=True)
             return
 
-        embed = discord.Embed(
-            title=t('tickets.messages.close_dm_title'),
-            description=t('tickets.messages.close_dm_content').format(closer=actor.mention, reason=reason),
-            color=EmbedColors.CLOSE,
-        )
-        await interaction.response.send_message(embed=embed)
+        # A retry on a closed thread repairs the controls and archive only.
+        embed = None
         try:
-            ticket = await self.cog.db_manager.fetch_ticket(thread.id)
-            if ticket and ticket.get('message_id'):
+            if first:
+                embed = discord.Embed(
+                    title=t('tickets.messages.close_dm_title'),
+                    description=t('tickets.messages.close_dm_content').format(closer=actor.mention, reason=reason),
+                    color=EmbedColors.CLOSE,
+                )
+                await interaction.response.send_message(embed=embed)
+            else:
+                await interaction.response.send_message(t('tickets.messages.ticket_already_closed'), ephemeral=True)
+        except Exception:
+            logging.exception("Could not confirm closed ticket %s", fmt_channel(thread))
+
+        try:
+            if ticket.get('message_id'):
                 message = await thread.fetch_message(ticket['message_id'])
                 view = TicketThreadView(self.cog, thread.id, ticket.get('type_name', ''), ticket['is_accepted'])
                 for button in view.children:
@@ -244,12 +255,13 @@ class TicketService:
         except Exception:
             logging.exception("Could not disable ticket controls in %s", fmt_channel(thread))
 
-        await notifications.log_action(self.cog, 'close', thread.id, actor, reason=reason)
+        if first:
+            await notifications.log_action(self.cog, 'close', thread.id, actor, reason=reason)
         try:
             await thread.edit(locked=True, archived=True)
-        except discord.HTTPException as exc:
-            logging.warning("Could not archive %s: %s", fmt_channel(thread), exc)
+        except Exception:
+            logging.exception("Could not archive %s, retry /tickets_close", fmt_channel(thread))
 
-        if ticket:
+        if embed is not None:
             creator = interaction.guild.get_member(ticket['creator_id'])
             await notifications.send_dm(creator, interaction.guild.id, thread.id, embed)

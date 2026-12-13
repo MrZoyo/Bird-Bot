@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
@@ -37,9 +37,10 @@ def panel_text(view):
 
 async def publish_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(invitation_module, 'log_keyword_detection', lambda *args: None)
-    monkeypatch.setattr(invitation_views.config, 'get_config', lambda _: {})
-    guild = SimpleNamespace(id=30)
-    room = SimpleNamespace(id=10, name='Room', guild=guild, members=[])
+    monkeypatch.setattr(invitation_views.config, 'get_config', lambda _, **kw: {})
+    guild = SimpleNamespace(id=30, unavailable=False, default_role=object(), get_member=lambda _: author)
+    room = SimpleNamespace(id=10, name='Room', guild=guild, members=[], overwrites={},
+                           permissions_for=lambda _: SimpleNamespace(view_channel=True))
     author = SimpleNamespace(
         id=1, name='Poster', display_name='Poster', bot=False, avatar=None,
         mention='<@1>', voice=SimpleNamespace(channel=room),
@@ -51,11 +52,14 @@ async def publish_environment(tmp_path, monkeypatch):
     lifecycle.sync_room = AsyncMock()
     cog = object.__new__(CreateInvitationCog)
     cog.bot, cog.lifecycle = bot, lifecycle
+    cog.main_config = {"guild_id": 30}
+    cog.ignore_channel_message = "ignored"
     cog.conf, cog.ignore_user_ids = {'ignore_channel_ids': []}, []
     cog.default_invite_embed_title = t('invitation.default_invite_embed_title')
     cog.failed_invite_responses = 'Failed: '
     message = SimpleNamespace(
-        author=author, channel=SimpleNamespace(id=20), guild=guild,
+        author=author, channel=SimpleNamespace(id=20, guild=guild, overwrites={},
+            permissions_for=lambda _: SimpleNamespace(view_channel=True)), guild=guild,
         content=f'缺1 {INJECTED_MENTIONS}', reply=AsyncMock(return_value=SimpleNamespace(id=100)),
     )
     return SimpleNamespace(cog=cog, db=db, message=message, room=room, author=author)
@@ -72,7 +76,7 @@ def test_invitation_publication_removes_injected_mentions_and_restricts_notifica
             send = env.message.reply
         else:
             interaction = SimpleNamespace(
-                user=env.author, channel=env.message.channel,
+                user=env.author, channel=env.message.channel, guild=env.room.guild,
                 response=SimpleNamespace(defer=AsyncMock()),
                 followup=SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=100))),
             )
@@ -196,11 +200,13 @@ def test_historical_board_content_is_sanitized_and_create_and_refresh_disable_me
             id=20, name='Teamup', mention='<#20>',
             fetch_message=AsyncMock(return_value=board_message),
             send=AsyncMock(return_value=board_message),
-            permissions_for=lambda _: SimpleNamespace(send_messages=True),
+            permissions_for=lambda _: SimpleNamespace(send_messages=True, view_channel=True), overwrites={},
         )
-        room = SimpleNamespace(id=10, guild=SimpleNamespace(id=30, get_member=lambda _: None), members=[1, 2])
+        text_channel.guild = SimpleNamespace(id=30, get_member=lambda _: None, default_role=object(), unavailable=False)
+        room = SimpleNamespace(id=10, guild=text_channel.guild, members=[1, 2], overwrites={},
+                               permissions_for=text_channel.permissions_for)
         historical_row = {
-            'id': 42, 'message_content': f'缺1 {INJECTED_MENTIONS}', 'voice_channel_id': 10,
+            'id': 42, 'invitation_channel_id': 20, 'message_content': f'缺1 {INJECTED_MENTIONS}', 'voice_channel_id': 10,
             'user_id': 1, 'created_at': '2026-10-12 10:00:00',
         }
         cog = object.__new__(TeamupDisplayCog)
@@ -236,4 +242,53 @@ def test_historical_board_content_is_sanitized_and_create_and_refresh_disable_me
             assert payload['allowed_mentions'].to_dict() == {'parse': []}
         # Old rows are safely rendered without mutating stored history.
         assert historical_row['message_content'] == f'缺1 {INJECTED_MENTIONS}'
+    asyncio.run(scenario())
+
+
+def test_public_board_rechecks_sources_and_voice_visibility(tmp_path, monkeypatch):
+    async def scenario():
+        env = await publish_environment(tmp_path, monkeypatch)
+        msg, cog = env.message, env.cog
+        public = msg.channel
+        thread = Mock(spec=discord.Thread, id=22, guild=msg.guild, parent_id=public.id)
+        thread.parent = public
+        thread.is_private.return_value = True
+        msg.channel = thread
+        log = Mock()
+        monkeypatch.setattr(invitation_module, 'log_keyword_detection', log)
+        request = SimpleNamespace(user=env.author, channel=thread, guild=msg.guild, response=AsyncMock())
+        await CreateInvitationCog.invitation.callback(cog, request, title='private')
+        request.response.send_message.assert_awaited_once()
+        await cog.on_message(msg)
+        thread.is_private.return_value = False
+        cog.conf['ignore_channel_ids'] = [public.id]
+        await cog.on_message(msg)
+        state = SimpleNamespace(_get_guild=lambda _: msg.guild)
+        msg.channel = discord.PartialMessageable(state=state, id=thread.id, guild_id=msg.guild.id)
+        await cog.on_message(msg)
+        msg.reply.assert_not_awaited()
+        log.assert_not_called()
+        assert await env.db.current(env.room.id) is None
+
+        cog.conf['ignore_channel_ids'] = []
+        msg.channel = public
+        await cog.on_message(msg)
+        row = await env.db.current(env.room.id)
+        assert row
+        channels = {public.id: public, env.room.id: env.room}
+        cog.bot.get_channel = channels.get
+        board = object.__new__(TeamupDisplayCog)
+        board.bot, board.main_config, board.max_content_length = cog.bot, cog.main_config, 50
+        assert '缺1' in board._entry(row, 'game').text
+        thread.is_private.return_value = True
+        channels[thread.id] = thread
+        assert board._entry(dict(row, invitation_channel_id=thread.id), 'game') is None
+        public.permissions_for = lambda _: SimpleNamespace(view_channel=False)
+        assert board._entry(row, 'game') is None
+        public.permissions_for = env.room.permissions_for
+        env.room.permissions_for = lambda _: SimpleNamespace(view_channel=False)
+        assert board._entry(row, 'game') is None
+        del channels[public.id]
+        assert board._entry(row, 'game') is None
+
     asyncio.run(scenario())

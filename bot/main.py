@@ -292,6 +292,11 @@ async def setup_bot(bot):
             logging.exception("Failed to load cog %s", name)
 
     loaded = [name for name, state in status.items() if state == "loaded"]
+    if "AchievementCog" not in loaded:
+        if "GiveawayCog" in loaded:
+            logging.warning("AchievementCog unavailable. Giveaways with entry requirements need achievement data.")
+        if "PrivateRoomCog" in loaded:
+            logging.warning("AchievementCog unavailable. Room quotes require existing monthly achievement data.")
     logging.info("Loaded %s cogs: %s", len(loaded), ", ".join(loaded))
 
 

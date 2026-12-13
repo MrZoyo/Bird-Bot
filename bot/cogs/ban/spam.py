@@ -31,13 +31,13 @@ class SpamDefense:
         self.actions = actions
         self.pending = set()
 
-    def _exempt(self, author, guild, admin_channel_id):
+    def _exempt(self, author, guild, admin_channel_id) -> bool | None:
         if author.id == guild.owner_id or member_has_ban_permission(author, self.actions.settings):
             return True
         if not admin_channel_id:
             return False
         channel = guild.get_channel(admin_channel_id) or self.actions.bot.get_channel(admin_channel_id)
-        return channel is not None and channel.permissions_for(author).send_messages
+        return channel.permissions_for(author).send_messages if channel else None
 
     async def handle(self, message: discord.Message):
         settings = self.actions.settings.get('spam_defense', {})
@@ -52,7 +52,15 @@ class SpamDefense:
         main = config.get_config('main')
         if main.get('guild_id') and guild.id != main['guild_id']:
             return
-        if self._exempt(user, guild, main.get('admin_channel_id')):
+        admin_channel_id = main.get('admin_channel_id')
+        exempt = self._exempt(user, guild, admin_channel_id)
+        if exempt is None:
+            logging.warning(
+                "Skipping automatic ban for %s in %s, cannot check exemption in %s",
+                fmt_user(user), fmt_guild(guild), fmt_channel(admin_channel_id),
+            )
+            return
+        if exempt:
             logging.info("Ignored @everyone spam defense for administrator %s in %s", fmt_user(user), fmt_guild(guild))
             return
 

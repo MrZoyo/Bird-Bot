@@ -164,11 +164,11 @@ class ConfirmationView(View):
         }
 
         # Apply the changes
-        success = await self.db.apply_manual_changes(self.member_id, changes, self.operation)
+        success = await self.db.apply_manual_changes(
+            self.member_id, changes, self.operation, operator_id=interaction.user.id,
+        )
 
         if success:
-            # Log the operation
-            await self.db.log_manual_operation(interaction.user.id, self.member_id, self.operation, changes)
             await interaction.edit_original_response(content=f"**Operation {self.operation} complete!**", view=None)
         else:
             await interaction.edit_original_response(content="**Error processing request!**", view=None)

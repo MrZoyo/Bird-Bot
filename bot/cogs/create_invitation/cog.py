@@ -20,6 +20,7 @@ from bot.utils.invitation_db import InvitationDatabaseManager
 from bot.utils.task_helpers import cancel_and_wait, wait_until_ready_or_stop
 
 from .lifecycle import InvitationLifecycle
+from .visibility import allowed_source, publicly_visible
 from .views import DefaultRoomView, InvitationFullButton, LegacyInvitationFullButton
 
 
@@ -59,11 +60,10 @@ def is_single_person_waiting(
 def log_keyword_detection(message: discord.Message, valid_matches) -> None:
     keyword_logger = logging.getLogger('keyword_detection')
     keyword_logger.info(
-        '检测到用户 %s 在频道 %s 的内容: %s, 匹配项: %s!',
+        'Team-up keyword detected for %s in %s (%s matches)',
         fmt_user(message.author),
         fmt_channel(message.channel),
-        message.content,
-        valid_matches,
+        len(valid_matches),
     )
 
 
@@ -128,7 +128,7 @@ class CreateInvitationCog(commands.Cog):
             return
 
         # Room links and voice state only exist inside a guild.
-        if message.author.bot or not message.guild:
+        if message.author.bot or not message.guild or message.guild.id != self.main_config['guild_id']:
             return
 
         # 检查是否满足忽略条件：仅有6个字符且不包含等号、中文字、空格，
@@ -154,21 +154,26 @@ class CreateInvitationCog(commands.Cog):
 
         if valid_matches:
             # Check if the message is in an ignored channel
-            if message.channel.id in self.conf['ignore_channel_ids']:
-                await message.reply(self.ignore_channel_message, delete_after=10)
+            guild_id = self.main_config['guild_id']
+            ignored = self.conf['ignore_channel_ids']
+            if not allowed_source(message.channel, guild_id, ignored):
+                if isinstance(message.channel, discord.TextChannel) and message.channel.id in ignored:
+                    await message.reply(self.ignore_channel_message, delete_after=10)
+                return
+            room = message.author.voice and message.author.voice.channel
+            if message.author.voice and not publicly_visible(room, guild_id):
                 return
 
             # Use keyword detection logger
             log_keyword_detection(message, valid_matches)
 
             # Check if the author is in a voice channel
-            if message.author.voice and message.author.voice.channel:
-                channel = message.author.voice.channel
+            if room:
                 try:
-                    await self.lifecycle.publish(message, channel)
+                    await self.lifecycle.publish(message, room)
                 except Exception:
                     logging.exception(
-                        "Could not publish team-up for %s in %s", fmt_user(message.author), fmt_channel(channel),
+                        "Could not publish team-up for %s in %s", fmt_user(message.author), fmt_channel(room),
                     )
                     await message.reply(self.failed_invite_responses, allowed_mentions=discord.AllowedMentions.none())
             else:
@@ -192,11 +197,17 @@ class CreateInvitationCog(commands.Cog):
     )
     async def invitation(self, interaction: discord.Interaction, title: str = None):
         """Create an invitation to the voice channel the user is currently in."""
-        # Defer the response
+        guild_id = self.main_config['guild_id']
+        if not interaction.guild or not allowed_source(interaction.channel, guild_id, self.conf['ignore_channel_ids']):
+            await interaction.response.send_message(self.ignore_channel_message, ephemeral=True)
+            return
+        channel = interaction.user.voice and interaction.user.voice.channel
+        if interaction.user.voice and not publicly_visible(channel, guild_id):
+            await interaction.response.send_message(t('invitation.hidden_room'), ephemeral=True)
+            return
         await interaction.response.defer()
 
-        if interaction.user.voice and interaction.user.voice.channel:
-            channel = interaction.user.voice.channel
+        if channel:
             try:
                 await self.lifecycle.publish(
                     interaction, channel, title=title or self.default_invite_embed_title,

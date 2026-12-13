@@ -317,21 +317,30 @@ class PrivateRoomCog(commands.Cog):
         seconds = await self.db.get_user_monthly_voice_seconds(user_id, last_month.year, last_month.month)
         return seconds / 3600
 
-    async def is_booster(self, user_id: int) -> bool:
+    async def is_booster(self, interaction: discord.Interaction) -> bool:
         signature = self.role_config.get('signature')
         helper_role_id = signature.get('helper_role_id') if isinstance(signature, dict) else None
-        if not helper_role_id:
+        if not offers.booster_hours(self.conf):
             return False
-        guild = self.bot.get_guild(self.main_config['guild_id'])
-        member = guild.get_member(user_id) if guild else None
-        return member is not None and any(role.id == helper_role_id for role in member.roles)
+        if not helper_role_id:
+            raise ValueError("Set role.signature.helper_role_id or disable the room booster bonus")
 
-    async def get_booster_bonus_hours(self) -> float:
-        return offers.booster_hours(self.conf)
+        guild = interaction.guild
+        if guild is None or guild.id != self.main_config['guild_id']:
+            raise ValueError("Cannot verify booster status outside the configured guild")
+        roles = getattr(interaction.user, "roles", None)
+        if roles is None:
+            roles = (await guild.fetch_member(interaction.user.id)).roles
+        if any(role.id == helper_role_id for role in roles):
+            return True
+        # discord.py omits unresolved guild roles from Member.roles.
+        if guild.get_role(helper_role_id) is None:
+            raise ValueError("Cannot verify configured booster role")
+        return False
 
-    async def calculate_discount(self, user_id: int) -> offers.RoomPrice:
-        hours = await self.get_last_month_voice_hours(user_id)
-        return offers.room_price(self.conf, hours, await self.is_booster(user_id))
+    async def calculate_discount(self, interaction: discord.Interaction) -> offers.RoomPrice:
+        hours = await self.get_last_month_voice_hours(interaction.user.id)
+        return offers.room_price(self.conf, hours, await self.is_booster(interaction))
 
     async def _room_store_open(self, interaction: discord.Interaction) -> bool:
         if self.conf.get('shop_enabled', True):
@@ -373,7 +382,7 @@ class PrivateRoomCog(commands.Cog):
         """One price, affordability decision and confirmation path for both kinds of purchase."""
         user = interaction.user
         try:
-            price = await self.calculate_discount(user.id)
+            price = await self.calculate_discount(interaction)
             balance = await self.shop_db.get_user_balance(user.id)
         except Exception:
             logging.exception("Could not quote a private room for %s", fmt_user(user))

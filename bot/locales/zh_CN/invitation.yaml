@@ -24,3 +24,4 @@ already_ended: 这条组队邀请已经结束。
 legacy_unavailable: 这条旧邀请已无法识别，请重新发送组队消息。
 finish_failed: 结束组队失败，请稍后再试。
 ended_sync_pending: 组队已结束，但消息更新暂未完成；若持续未更新，请联系管理员。
+hidden_room: 当前语音频道不可公开展示，请先加入公开语音频道。

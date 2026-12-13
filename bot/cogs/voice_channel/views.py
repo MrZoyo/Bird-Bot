@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from weakref import WeakValueDictionary
 
 import discord
 from discord.ui import Button
@@ -80,13 +82,15 @@ class CheckTempChannelView(discord.ui.View):
 class RoomControlPanelView(discord.ui.View):
     """房间控制面板View - 包含解锁、上锁、满员、声音板四个按钮"""
 
-    def __init__(self, bot, voice_channel, creator, db, soundboard_enabled=True, room_type="public"):
+    _permission_locks = WeakValueDictionary()
+
+    def __init__(self, bot, voice_channel, creator_id, db, soundboard_enabled=True, room_type="public"):
         super().__init__(timeout=None)  # 永久有效
         self.bot = bot
         self.voice_channel = voice_channel
         self.voice_channel_id = voice_channel.id
-        self.creator = creator
-        self.creator_id = creator.id
+        self.creator_id = creator_id
+        self._permission_lock = self._permission_locks.setdefault(voice_channel.id, asyncio.Lock())
         self.db = db
         self.soundboard_enabled = soundboard_enabled
         self.room_type = room_type
@@ -132,45 +136,62 @@ class RoomControlPanelView(discord.ui.View):
         self.add_item(self.soundboard_button)
 
     async def unlock_callback(self, interaction: discord.Interaction):
-        await self._set_room_access(interaction, public=True)
+        await self._change_permissions(interaction, public=True)
 
     async def lock_callback(self, interaction: discord.Interaction):
-        await self._set_room_access(interaction, public=False)
+        await self._change_permissions(interaction, public=False)
 
-    async def _set_room_access(self, interaction: discord.Interaction, *, public: bool):
+    async def soundboard_callback(self, interaction: discord.Interaction):
+        await self._change_permissions(interaction, public=None)
+
+    async def _change_permissions(self, interaction: discord.Interaction, *, public: bool | None):
         await interaction.response.defer(ephemeral=True)
         try:
-            if not interaction.user.voice or interaction.user.voice.channel.id != self.voice_channel_id:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.not_in_voice'), ephemeral=True)
-                return
+            async with self._permission_lock:
+                feedback = await self._apply_permissions(interaction, public)
+        except discord.NotFound:
+            feedback = t('voicechannel.control_panel.messages.channel_not_found')
+        except discord.Forbidden:
+            feedback = t('voicechannel.control_panel.messages.permission_error')
+        except discord.HTTPException:
+            feedback = t('voicechannel.control_panel.messages.http_error')
+        except Exception:
+            logging.exception("Cannot update permissions for %s", fmt_channel(self.voice_channel_id))
+            feedback = t('voicechannel.control_panel.messages.unknown_error')
+        await interaction.followup.send(feedback, ephemeral=True)
 
-            voice_channel = self.bot.get_channel(self.voice_channel_id)
-            if not voice_channel:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.channel_not_found'), ephemeral=True)
-                return
+    async def _apply_permissions(self, interaction, public):
+        user = interaction.user
+        if public is None:
+            if user.id != self.creator_id:
+                return t('voicechannel.control_panel.messages.not_room_owner')
+        elif not user.voice or not user.voice.channel or user.voice.channel.id != self.voice_channel_id:
+            return t('voicechannel.control_panel.messages.not_in_voice')
 
-            role = voice_channel.guild.default_role
-            overwrite = voice_channel.overwrites_for(role)
+        # The gateway cache can still contain the previous overwrite after a successful PUT.
+        channel = await self.bot.fetch_channel(self.voice_channel_id)
+        role = channel.guild.default_role
+        overwrite = channel.overwrites_for(role)
+        if public is None:
+            current = overwrite.use_soundboard
+            enabled = not (self.soundboard_enabled if current is None else current)
+            overwrite.update(use_soundboard=enabled)
+        else:
             overwrite.update(connect=public)
-            try:
-                await voice_channel.set_permissions(role, overwrite=overwrite)
-            except discord.Forbidden:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.permission_error'), ephemeral=True)
-                return
-            except discord.HTTPException:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.http_error'), ephemeral=True)
-                return
+        await channel.set_permissions(role, overwrite=overwrite)
 
-            room_type = 'public' if public else 'private'
-            await self.db.set_room_type(self.voice_channel_id, room_type)
-            self.room_type = room_type
-            await self.update_panel_embed(interaction.message)
+        if public is None:
+            self.soundboard_enabled = enabled
+            await self.db.set_soundboard(channel.id, enabled)
+            feedback = (t('voicechannel.control_panel.messages.soundboard_enabled') if enabled
+                        else t('voicechannel.control_panel.messages.soundboard_disabled'))
+        else:
+            self.room_type = 'public' if public else 'private'
+            await self.db.set_room_type(channel.id, self.room_type)
             feedback = (t('voicechannel.control_panel.messages.unlock_success') if public
                         else t('voicechannel.control_panel.messages.lock_success'))
-            await interaction.followup.send(feedback, ephemeral=True)
-        except Exception:
-            logging.exception("Error updating room access for %s", fmt_channel(self.voice_channel_id))
-            await interaction.followup.send(t('voicechannel.control_panel.messages.unknown_error'), ephemeral=True)
+        await self.update_panel_embed(interaction.message)
+        return feedback
 
     async def full_callback(self, interaction: discord.Interaction):
         """End the room's current invitation through the shared lifecycle."""
@@ -184,51 +205,6 @@ class RoomControlPanelView(discord.ui.View):
         elif await acknowledge(interaction):
             await interaction.followup.send(t('voicechannel.control_panel.messages.full_error'), ephemeral=True)
 
-    async def soundboard_callback(self, interaction: discord.Interaction):
-        """声音板按钮 - 切换声音板功能"""
-        await interaction.response.defer(ephemeral=True)
-
-        try:
-            # 检查是否是房主
-            if interaction.user.id != self.creator_id:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.not_room_owner'), ephemeral=True)
-                return
-
-            # 获取语音频道
-            voice_channel = self.bot.get_channel(self.voice_channel_id)
-            if not voice_channel:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.channel_not_found'), ephemeral=True)
-                return
-
-            # 切换声音板权限
-            try:
-                current_overwrites = voice_channel.overwrites_for(voice_channel.guild.default_role)
-                new_soundboard_state = not self.soundboard_enabled
-
-                current_overwrites.update(use_soundboard=new_soundboard_state)
-                await voice_channel.set_permissions(voice_channel.guild.default_role, overwrite=current_overwrites)
-
-            except discord.Forbidden:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.permission_error'), ephemeral=True)
-                return
-            except discord.HTTPException:
-                await interaction.followup.send(t('voicechannel.control_panel.messages.http_error'), ephemeral=True)
-                return
-
-            # 更新数据库
-            await self.db.set_soundboard(self.voice_channel_id, new_soundboard_state)
-
-            # 更新状态并刷新embed
-            self.soundboard_enabled = new_soundboard_state
-            await self.update_panel_embed(interaction.message)
-
-            message = t('voicechannel.control_panel.messages.soundboard_enabled') if new_soundboard_state else t('voicechannel.control_panel.messages.soundboard_disabled')
-            await interaction.followup.send(message, ephemeral=True)
-
-        except Exception as e:
-            logging.error(f"Error in soundboard_callback: {e}", exc_info=True)
-            await interaction.followup.send(t('voicechannel.control_panel.messages.unknown_error'), ephemeral=True)
-
     async def update_panel_embed(self, message):
         """更新控制面板的embed"""
         try:
@@ -241,7 +217,7 @@ class RoomControlPanelView(discord.ui.View):
         """创建控制面板embed"""
         soundboard_status = "开启" if self.soundboard_enabled else "关闭"
         description = t('voicechannel.control_panel.description_template').format(
-            owner_mention=self.creator.mention,
+            owner_mention=f"<@{self.creator_id}>",
             soundboard_status=soundboard_status
         )
 

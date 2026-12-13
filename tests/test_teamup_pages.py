@@ -28,6 +28,7 @@ class Message:
 
 
 class Channel:
+    guild = SimpleNamespace(id=30)
     id = 20
     name = 'Teamup'
     bot_user = SimpleNamespace(id=42, name='Bird', avatar=None)
@@ -73,6 +74,7 @@ async def setup(tmp_path, channel, *labels):
         assert await manager.save_display_board(channel.id, 101)
     cog = object.__new__(TeamupDisplayCog)
     cog.bot = SimpleNamespace(user=channel.bot_user, get_channel=lambda cid: channel if cid == channel.id else None)
+    cog.main_config = {"guild_id": 30}
     cog.db_manager = manager
     cog._refresh_lock = asyncio.Lock()
     cog.create_display_pages = AsyncMock(return_value=pages(*labels))

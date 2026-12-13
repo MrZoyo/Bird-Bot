@@ -202,6 +202,25 @@ def test_purchase_and_recovery_keep_one_paid_term(tmp_path, monkeypatch):
                 assert reply["content"] == privateroom_cog.t("privateroom.messages.error_quote_failed")
                 assert reply["ephemeral"] and reply["view"] is None
 
+            with monkeypatch.context() as quote:
+                quote.setattr(cog.db, "get_user_monthly_voice_seconds", AsyncMock(return_value=0))
+                cog.conf.update(points_cost=300, voice_hours_threshold=100, booster_discount_hours=50)
+                cog.role_config = {}
+                await cog.handle_purchase_request(interaction)
+                assert interaction.followup.messages.pop()["view"] is None
+                cog.role_config = {"signature": {"helper_role_id": 73}}
+                interaction.guild.get_role = lambda uid: None
+                interaction.user.roles = []
+                await cog.handle_purchase_request(interaction)
+                assert interaction.followup.messages.pop()["view"] is None
+                del interaction.user.roles
+                interaction.guild.fetch_member = AsyncMock(side_effect=TimeoutError)
+                await cog.handle_purchase_request(interaction)
+                assert interaction.followup.messages.pop()["view"] is None
+                interaction.guild.fetch_member = AsyncMock(return_value=SimpleNamespace(roles=[SimpleNamespace(id=73)]))
+                await cog.handle_purchase_request(interaction)
+                assert interaction.followup.messages.pop()["view"].cost == 150
+
             async def submit(cost, previous=None):
                 modal = PurchaseModal(cog, cost, 600, is_restore=previous is not None, old_room=previous)
                 modal.confirmation._value = "yes"

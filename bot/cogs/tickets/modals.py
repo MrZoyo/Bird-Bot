@@ -135,7 +135,8 @@ class TicketTypeModal(discord.ui.Modal):
         self.edit_type = edit_type
 
         # Pre-fill if editing
-        existing_data = cog.ticket_types.get(edit_type, {}) if edit_type else {}
+        self.snapshot = cog.ticket_types.get(edit_type)
+        existing_data = self.snapshot or {}
 
         self.type_name = add_labeled_text_input(
             self,
@@ -186,34 +187,10 @@ class TicketTypeModal(discord.ui.Modal):
                            'red': 'r', 'green': 'g', 'blue': 'b'}
             button_color = valid_colors.get(button_color, 'b')
 
-            if type_name != self.edit_type and type_name in self.cog.ticket_types:
-                await interaction.response.send_message(
-                    f"❌ 工单类型 '{type_name}' 已存在", ephemeral=True,
-                )
-                return
-
-            prior = self.cog.ticket_types.get(self.edit_type, {})
-            type_data = {
+            message = await self.cog.save_type(interaction.user, self.edit_type, self.snapshot, {
                 'name': type_name, 'description': description, 'guide': guide, 'button_color': button_color,
-                'admin_roles': list(prior.get('admin_roles', [])),
-                'admin_users': list(prior.get('admin_users', [])),
-            }
-            if self.edit_type and self.edit_type != type_name:
-                ok = await self.cog.db_manager.rename_ticket_type(self.edit_type, type_name, type_data)
-                error = t('tickets.messages.ticket_type_rename_failure')
-            else:
-                ok = await self.cog.db_manager.upsert_ticket_type(type_name, type_data)
-                error = t('tickets.messages.ticket_type_upsert_failure')
-            if not ok:
-                await interaction.response.send_message(error, ephemeral=True)
-                return
-
-            await self.cog._refresh_ticket_types()
-            message = f"✅ 已更新工单类型: **{type_name}**" if self.edit_type else f"✅ 已添加工单类型: **{type_name}**"
-            await interaction.response.send_message(message, ephemeral=True)
-        except Exception as e:
-            logging.error(f"Error in TicketTypeModal: {e}")
-            await interaction.response.send_message(
-                "❌ 操作失败，请联系管理员",
-                ephemeral=True
-            )
+            })
+        except Exception:
+            logging.exception("Could not save ticket type")
+            message = t('tickets.messages.ticket_type_upsert_failure')
+        await interaction.response.send_message(message, ephemeral=True)

@@ -52,27 +52,5 @@ class SpyModeCog(commands.Cog):
         game_id = random.randint(10000, 99999)
         view = SpyModeView(self.bot, team_size, spy, interaction.user, voice_channel, game_id)
 
-        embed = discord.Embed(
-            title=t('spymode.spymode_embed_title', game_id=game_id),
-            color=discord.Color.blue(),
-        )
-        game_info = t(
-            'spymode.spymode_gameinfo',
-            name=interaction.user.mention,
-            team_size=team_size,
-            spy=spy,
-        )
-        embed.add_field(name="", value=game_info, inline=False)
-        embed.add_field(
-            name=t('spymode.blue_team_name', team_size=team_size),
-            value="\n",
-            inline=True,
-        )
-        embed.add_field(
-            name=t('spymode.red_team_name', team_size=team_size),
-            value="\n",
-            inline=True,
-        )
-        embed.set_footer(text=t('spymode.spymode_embed_footer'))
-
+        embed = view.teams_embed(t('spymode.spymode_embed_title', game_id=game_id), discord.Color.blue())
         await interaction.followup.send(embed=embed, view=view)

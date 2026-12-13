@@ -140,27 +140,6 @@ class FakeRoleDB:
         return self.progress
 
 
-class FakeSignatureDB:
-    def __init__(self, events):
-        self.events = events
-
-    async def get_user_signature(self, user_id):
-        self.events.append(("db_get_signature", user_id))
-        return None
-
-    async def find_available_time_slot(self, user_id, **kwargs):
-        self.events.append(("db_find_slot", user_id, kwargs))
-        return 1
-
-    async def update_user_signature(self, user_id, signature, available_slot):
-        self.events.append(("db_update_signature", user_id, signature, available_slot))
-        return True
-
-    async def get_signature_remaining_changes(self, user_id, **kwargs):
-        self.events.append(("db_remaining", user_id, kwargs))
-        return 2
-
-
 class FakeBot:
     def __init__(self, role_cog):
         self.role_cog = role_cog
@@ -385,39 +364,29 @@ def test_signature_button_rejects_user_without_voice_time_before_modal(monkeypat
     asyncio.run(scenario())
 
 
-def test_signature_modal_updates_signature_before_success_followup(monkeypatch):
+def test_signature_modal_claims_only_available_slots(monkeypatch, tmp_path):
     async def scenario():
-        events = []
-        signature_db = FakeSignatureDB(events)
         monkeypatch.setattr(role_modals, "t", _translate)
-        monkeypatch.setattr(role_modals, "RoleDatabaseManager", lambda db_path: signature_db)
-        role_cog = SimpleNamespace(
-            main_config={"db_path": "unused"},
-            role_config={
-                "signature": {
-                    "cooldown_days": 14,
-                },
-            },
-        )
-        bot = FakeBot(role_cog)
-        modal = SignatureModal(bot, max_length=20)
-        modal.signature._value = "hello"
-        interaction = FakeInteraction(
-            user=SimpleNamespace(id=123),
-            events=events,
-        )
+        path = str(tmp_path / "signature.db")
+        db = role_modals.RoleDatabaseManager(path)
+        await db.initialize_database()
+        bot = FakeBot(SimpleNamespace(main_config={"db_path": path}, role_config={"signature": {"cooldown_days": 14}}))
 
-        await modal.on_submit(interaction)
+        async def submit(value):
+            modal = SignatureModal(bot, max_length=20)
+            modal.signature._value = value
+            interaction = FakeInteraction(user=SimpleNamespace(id=123), events=[])
+            await modal.on_submit(interaction)
+            response, = interaction.followup.messages
+            assert response["ephemeral"] is True
+            return response["content"]
 
-        assert events == [
-            ("defer", False),
-            ("db_get_signature", 123),
-            ("db_find_slot", 123, {"cooldown_days": 14}),
-            ("db_update_signature", 123, "hello", 1),
-            ("db_remaining", 123, {"cooldown_days": 14}),
-            ("followup", "saved hello; remaining 2"),
-        ]
-        assert interaction.followup.messages[0]["ephemeral"] is True
+        assert await submit("hello") == "saved hello; remaining 2"
+        assert await submit("again") == "saved again; remaining 1"
+        replies = await asyncio.gather(*(submit(f"change{i}") for i in range(6)))
+        saved = (await db.get_user_signature(123))["signature"]
+        assert replies.count(f"saved {saved}; remaining 0") == 1
+        assert replies.count(f"cooldown {saved}") == 5
 
     asyncio.run(scenario())
 

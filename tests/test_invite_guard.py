@@ -324,7 +324,8 @@ def test_run_cleanup_deletes_only_expired_non_whitelisted_invites():
         no_created_at = FakeInvite("missing", None)
         code_whitelist = FakeInvite("official", NOW - timedelta(days=30))
         user_whitelist = FakeInvite("admin-made", NOW - timedelta(days=30), inviter=SimpleNamespace(id=42, name="admin"))
-        guild = FakeGuild([old, young, no_created_at, code_whitelist, user_whitelist])
+        no_creator = FakeInvite("unknown", NOW - timedelta(days=7))
+        guild = FakeGuild([old, young, no_created_at, code_whitelist, user_whitelist, no_creator])
         cog = _build_cog(FakeBot(guild))
 
         summary = await cog.run_cleanup(
@@ -335,7 +336,9 @@ def test_run_cleanup_deletes_only_expired_non_whitelisted_invites():
             ),
         )
 
-        assert summary.scanned == 5
+        assert summary.scanned == 6
+        assert summary.skipped_missing_creator == 1
+        assert no_creator.deleted_reasons == []
         assert summary.deleted == 1
         assert summary.skipped_young == 1
         assert summary.skipped_missing_created_at == 1
@@ -352,7 +355,7 @@ def test_run_cleanup_deletes_only_expired_non_whitelisted_invites():
 
 def test_dry_run_reports_would_delete_without_deleting():
     async def scenario():
-        old = FakeInvite("old", NOW - timedelta(days=4))
+        old = FakeInvite("old", NOW - timedelta(days=4), inviter=FakeUser(1))
         guild = FakeGuild([old])
         cog = _build_cog(FakeBot(guild))
 
@@ -368,8 +371,8 @@ def test_dry_run_reports_would_delete_without_deleting():
 
 def test_single_delete_failure_does_not_stop_remaining_invites():
     async def scenario():
-        failing = FakeInvite("failing", NOW - timedelta(days=4), delete_exception=_http_exception())
-        ok = FakeInvite("ok", NOW - timedelta(days=5))
+        failing = FakeInvite("failing", NOW - timedelta(days=4), inviter=FakeUser(1), delete_exception=_http_exception())
+        ok = FakeInvite("ok", NOW - timedelta(days=5), inviter=FakeUser(1))
         guild = FakeGuild([failing, ok])
         cog = _build_cog(FakeBot(guild))
 

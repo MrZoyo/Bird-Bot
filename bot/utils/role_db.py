@@ -1,5 +1,6 @@
 # bot/utils/role_db.py
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, List, Tuple, Any
 
@@ -11,6 +12,13 @@ from .signature_cooldown import (
     DEFAULT_SIGNATURE_MAX_CHANGES,
     normalize_signature_cooldown_days,
 )
+
+
+@dataclass(frozen=True)
+class SignatureChange:
+    status: str
+    signature: str = ""
+    remaining: int = 0
 
 
 class RoleDatabaseManager(BaseDatabaseManager):
@@ -200,110 +208,63 @@ class RoleDatabaseManager(BaseDatabaseManager):
                 logging.error("Error getting signature for %s: %s", fmt_user(user_id), e)
                 return None
 
-    async def update_user_signature(self, user_id: int, signature: str, time_slot: int) -> bool:
-        """Update user's signature and record the change time."""
-        async with connect_database(self.db_path) as db:
+    @staticmethod
+    def _available_signature_slots(stamps, now, cooldown_days):
+        cutoff = now - timedelta(days=normalize_signature_cooldown_days(cooldown_days))
+        available = []
+        for slot, stamp in enumerate(stamps, 1):
             try:
-                current_time = datetime.now(timezone.utc).isoformat()
-                
-                if time_slot == 1:
-                    await db.execute('''
-                        INSERT INTO user_signatures (user_id, signature, change_time1, is_disabled)
-                        VALUES (?, ?, ?, ?)
-                        ON CONFLICT(user_id) DO UPDATE SET 
-                        signature = ?, change_time1 = ?
-                    ''', (user_id, signature, current_time, False, signature, current_time))
-                elif time_slot == 2:
-                    await db.execute('''
-                        UPDATE user_signatures 
-                        SET signature = ?, change_time2 = ?
-                        WHERE user_id = ?
-                    ''', (signature, current_time, user_id))
-                elif time_slot == 3:
-                    await db.execute('''
-                        UPDATE user_signatures 
-                        SET signature = ?, change_time3 = ?
-                        WHERE user_id = ?
-                    ''', (signature, current_time, user_id))
-                
+                used = datetime.fromisoformat(stamp)
+                if used.tzinfo is None:
+                    used = used.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                used = datetime.min.replace(tzinfo=timezone.utc)
+            if used <= cutoff:
+                available.append((used, slot))
+        return [slot for _, slot in sorted(available)]
+
+    async def update_user_signature(
+        self, user_id: int, signature: str, *, cooldown_days: int = DEFAULT_SIGNATURE_COOLDOWN_DAYS,
+    ) -> SignatureChange:
+        """Check permission and claim the oldest available slot in one write transaction."""
+        try:
+            async with connect_database(self.db_path) as db:
+                await db.execute('BEGIN IMMEDIATE')
+                async with db.execute('''
+                    SELECT signature, is_disabled, change_time1, change_time2, change_time3
+                    FROM user_signatures WHERE user_id = ?
+                ''', (user_id,)) as cursor:
+                    row = await cursor.fetchone()
+                if row and row[1]:
+                    await db.rollback()
+                    return SignatureChange('disabled')
+
+                now = datetime.now(timezone.utc)
+                stamps = row[2:] if row else [None] * DEFAULT_SIGNATURE_MAX_CHANGES
+                slots = self._available_signature_slots(stamps, now, cooldown_days)
+                if not slots:
+                    await db.rollback()
+                    return SignatureChange('cooldown', row[0] or '')
+
+                column = f'change_time{slots[0]}'
+                await db.execute(f'''
+                    INSERT INTO user_signatures (user_id, signature, {column}, is_disabled)
+                    VALUES (?, ?, ?, 0)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                    signature = excluded.signature, {column} = excluded.{column}
+                ''', (user_id, signature, now.isoformat()))
                 await db.commit()
-                return True
-            except Exception as e:
-                logging.error("Error updating signature for %s: %s", fmt_user(user_id), e)
-                return False
+                return SignatureChange('saved', signature, len(slots) - 1)
+        except Exception:
+            logging.exception("Could not save signature for %s", fmt_user(user_id))
+            return SignatureChange('failed')
 
     async def get_signature_remaining_changes(
-        self,
-        user_id: int,
-        *,
-        cooldown_days: int = DEFAULT_SIGNATURE_COOLDOWN_DAYS,
+        self, user_id: int, *, cooldown_days: int = DEFAULT_SIGNATURE_COOLDOWN_DAYS,
     ) -> int:
-        """Calculate remaining signature changes for a user."""
-        cooldown_days = normalize_signature_cooldown_days(cooldown_days)
-        signature_data = await self.get_user_signature(user_id)
-        if not signature_data:
-            return DEFAULT_SIGNATURE_MAX_CHANGES
-        
-        current_time = datetime.now(timezone.utc)
-        times = [signature_data['change_time1'], signature_data['change_time2'], signature_data['change_time3']]
-        
-        remaining = 0
-        for t in times:
-            if not t:
-                remaining += 1
-            else:
-                try:
-                    time_obj = datetime.fromisoformat(t)
-                    if time_obj.tzinfo is None:
-                        time_obj = time_obj.replace(tzinfo=timezone.utc)
-                    if current_time - time_obj >= timedelta(days=cooldown_days):
-                        remaining += 1
-                except (ValueError, TypeError):
-                    remaining += 1
-        
-        return remaining
-
-    async def find_available_time_slot(
-        self,
-        user_id: int,
-        *,
-        cooldown_days: int = DEFAULT_SIGNATURE_COOLDOWN_DAYS,
-    ) -> Optional[int]:
-        """Find an available time slot for signature change."""
-        cooldown_days = normalize_signature_cooldown_days(cooldown_days)
-        signature_data = await self.get_user_signature(user_id)
-        if not signature_data:
-            return 1  # First time user uses slot 1
-        
-        current_time = datetime.now(timezone.utc)
-        times = [
-            signature_data['change_time1'], 
-            signature_data['change_time2'], 
-            signature_data['change_time3']
-        ]
-        
-        # Check for empty slots first
-        for i, t in enumerate(times, 1):
-            if not t:
-                return i
-        
-        # Check for slots older than the configured cooldown.
-        oldest_time = None
-        oldest_slot = None
-        for i, t in enumerate(times, 1):
-            if t:
-                try:
-                    time_obj = datetime.fromisoformat(t)
-                    if time_obj.tzinfo is None:
-                        time_obj = time_obj.replace(tzinfo=timezone.utc)
-                    if current_time - time_obj >= timedelta(days=cooldown_days):
-                        if oldest_time is None or time_obj < oldest_time:
-                            oldest_time = time_obj
-                            oldest_slot = i
-                except (ValueError, TypeError):
-                    return i  # Treat invalid time as available slot
-        
-        return oldest_slot
+        data = await self.get_user_signature(user_id) or {}
+        stamps = [data.get(f'change_time{i}') for i in range(1, DEFAULT_SIGNATURE_MAX_CHANGES + 1)]
+        return len(self._available_signature_slots(stamps, datetime.now(timezone.utc), cooldown_days))
 
     async def toggle_signature_permission(self, user_id: int, disable: bool) -> bool:
         """Toggle a user's signature permission."""

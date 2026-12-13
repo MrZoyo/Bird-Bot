@@ -1,3 +1,4 @@
+import asyncio
 import re
 from datetime import datetime, timezone, timedelta
 
@@ -29,7 +30,7 @@ from .rank_locale import rank_button_display_name, rank_intro_type_buttons
 class AchievementCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.voice_state = {}  # To track the time users join a voice channel
+        self._voice_lock = asyncio.Lock()
 
         self.main_config = config.get_config('main')
         self.db_path = self.main_config['db_path']
@@ -98,51 +99,50 @@ class AchievementCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.author.bot:
+        if not message.guild or message.guild.id != self.main_config['guild_id'] or message.author.bot:
             return
 
-        current_year, current_month = datetime.now().year, datetime.now().month
+        now = datetime.now()
 
         # Update achievements using database manager
         await self.db.update_achievement_count(message.author.id, "message", 1)
-        await self.db.update_monthly_achievement_count(message.author.id, "message", 1, current_year, current_month)
+        await self.db.update_monthly_achievement_count(message.author.id, "message", 1, now.year, now.month)
 
     @commands.Cog.listener()
-    async def on_reaction_add(self, reaction, user):
-        if user.bot:
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
+        """Count each reaction once, even when the message predates the cache."""
+        if payload.guild_id is None or payload.guild_id != self.main_config['guild_id']:
+            return
+        user = payload.member
+        if user is None:
+            guild = self.bot.get_guild(payload.guild_id)
+            user = guild.get_member(payload.user_id) if guild else None
+        if user is None or user.bot:
             return
 
-        current_year, current_month = datetime.now().year, datetime.now().month
+        now = datetime.now()
 
         # Update achievements using database manager
         await self.db.update_achievement_count(user.id, "reaction", 1)
-        await self.db.update_monthly_achievement_count(user.id, "reaction", 1, current_year, current_month)
+        await self.db.update_monthly_achievement_count(user.id, "reaction", 1, now.year, now.month)
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):
-        if member.bot:
+        if member.bot or member.guild.id != self.main_config['guild_id'] or before.channel == after.channel:
             return
 
-        # When the member leaves a channel
-        if before.channel is not None:
-            # End voice session and get time spent
-            time_spent = await self.db.end_voice_session(member.id, before.channel.id)
-            
-            if time_spent > 0:
-                # Get start time for monthly calculation (approximate using current time)
-                current_time = datetime.now(timezone.utc)
-                start_time = current_time - timedelta(seconds=time_spent)
-                start_month = start_time.month
-                start_year = start_time.year
-                
-                # Update achievements
-                await self.db.update_achievement_count(member.id, "time_spent", int(time_spent))
-                await self.db.update_monthly_achievement_count(member.id, "time_spent", int(time_spent), start_year, start_month)
-
-        # Handle joining a new channel
-        if after.channel is not None:
-            # Start new voice session
-            await self.db.start_voice_session(member.id, after.channel.id)
+        # Treat moving rooms as a single transition even if the next event is a disconnect.
+        async with self._voice_lock:
+            if before.channel is not None:
+                seconds = await self.db.end_voice_session(member.id, before.channel.id)
+                if seconds > 0:
+                    start = datetime.now(timezone.utc) - timedelta(seconds=seconds)
+                    await self.db.update_achievement_count(member.id, "time_spent", seconds)
+                    await self.db.update_monthly_achievement_count(
+                        member.id, "time_spent", seconds, start.year, start.month,
+                    )
+            if after.channel is not None:
+                await self.db.start_voice_session(member.id, after.channel.id)
 
     @app_commands.command(
         name="achievements",
@@ -220,9 +220,6 @@ class AchievementCog(commands.Cog):
 
         await interaction.response.defer()  # Properly defer to handle possibly lengthy DB operations
 
-        # Ensure user exists in database
-        await self.db.create_user_if_not_exists(member.id)
-
         # Create a confirmation view and send it with an embed
         view = ConfirmationView(self.bot, member.id, reactions, messages, time_spent, 'increase', self.db)
         embed = discord.Embed(title="Increase Achievement Progress",
@@ -267,9 +264,6 @@ class AchievementCog(commands.Cog):
             return
 
         await interaction.response.defer()  # Defer interaction for database operations
-
-        # Ensure user exists in database
-        await self.db.create_user_if_not_exists(member.id)
 
         # Create a confirmation view and send it with an embed
         view = ConfirmationView(self.bot, member.id, reactions, messages, time_spent, 'decrease', self.db)
@@ -410,12 +404,25 @@ class AchievementCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        # Clean up invalid voice sessions
-        valid_sessions = []
-        for guild in self.bot.guilds:
-            for voice_channel in guild.voice_channels:
-                for member in voice_channel.members:
-                    if not member.bot:
-                        valid_sessions.append((member.id, voice_channel.id))
-        
-        await self.db.cleanup_invalid_voice_sessions(valid_sessions)
+        guild = self.bot.get_guild(self.main_config['guild_id'])
+        if guild is not None:
+            await self._reconcile_voice(guild)
+
+    @commands.Cog.listener()
+    async def on_guild_available(self, guild):
+        # A guild can become available after READY without another READY event.
+        if self.bot.is_ready() and guild.id == self.main_config['guild_id']:
+            await self._reconcile_voice(guild)
+
+    async def _reconcile_voice(self, guild):
+        async with self._voice_lock:
+            if guild.unavailable:
+                return
+            # A live voice state survives a missing member cache entry.
+            sessions = {
+                (user_id, channel.id)
+                for channel in (*guild.voice_channels, *guild.stage_channels)
+                for user_id in channel.voice_states
+                if (member := guild.get_member(user_id)) is None or not member.bot
+            }
+            await self.db.reconcile_voice_sessions(sessions)

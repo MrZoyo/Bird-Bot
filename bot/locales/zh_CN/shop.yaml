@@ -37,6 +37,8 @@ checkin_embed_footer: 每日签到日期变更时间：{tz_label} 00:00
 checkin_button_daily_text: ✅ 每日签到
 checkin_button_makeup_text: ⏰ 补签
 checkin_button_query_text: 🔍 签到查询
+checkin_panel_inactive: 该签到面板已停用，请使用最新面板。
+checkin_panel_unavailable: 暂时无法验证签到面板，请稍后重试。
 checkin_daily_success_private: ✅ 签到成功！获得 {reward} 积分
 checkin_daily_already_private: ⏱️ 今日已签到！请明天再来
 checkin_daily_not_in_voice_private: ❌ 你必须在语音频道中才能签到！

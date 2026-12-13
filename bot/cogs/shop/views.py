@@ -92,6 +92,20 @@ class CheckinEmbedView(discord.ui.LayoutView):
             accent_color=int(self.conf.get('checkin_embed_color', 'FFD700'), 16),
         ))
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        # The global persistent view also receives clicks from retired messages.
+        try:
+            if interaction.message and await self.db.is_active_checkin_panel(
+                interaction.channel_id, interaction.message.id,
+            ):
+                return True
+            message = t('shop.checkin_panel_inactive')
+        except Exception:
+            logging.exception("Cannot verify check-in panel for %s", fmt_user(interaction.user))
+            message = t('shop.checkin_panel_unavailable')
+        await interaction.response.send_message(message, ephemeral=True)
+        return False
+
     async def daily_checkin_button(self, interaction: discord.Interaction):
         
         # Check if user is in voice channel

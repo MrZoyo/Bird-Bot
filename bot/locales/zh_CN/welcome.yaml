@@ -14,3 +14,7 @@ dm:
   rules_text: 请你熟悉一下我们服务器的规则🎐
   footer: 小鸟知道你在想什么・欧服综合游戏社区
   member_count_button: 你是小鸟的第 {member_count} 名成员
+preview_sent: 欢迎图已发送。
+preview_failed: 欢迎图发送失败。
+preview_dm_sent: 欢迎私信已发送。
+preview_dm_failed: 欢迎私信未送达。

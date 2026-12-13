@@ -59,7 +59,38 @@ class TicketsCog(commands.Cog):
 
     async def _refresh_ticket_types(self) -> None:
         """Reload the ticket_types cache from DB; call after any CRUD."""
-        self.ticket_types = await self.db_manager.list_ticket_types()
+        fresh = await self.db_manager.list_ticket_types()
+        # Open forms track the identity of their row. Keep unrelated forms valid.
+        for name, data in fresh.items():
+            if self.ticket_types.get(name) == data:
+                fresh[name] = self.ticket_types[name]
+        self.ticket_types = fresh
+
+    async def save_type(self, actor, original, snapshot, changes):
+        """Serialize type edits, additions and deletions with permission changes."""
+        async with self._admin_lock:
+            if not await self.is_admin_for_type(actor):
+                return t('tickets.messages.admin_no_permission')
+            if original is not None and (snapshot is None or self.ticket_types.get(original) is not snapshot):
+                return t('tickets.messages.ticket_type_missing')
+
+            if changes is None:
+                if not await self.db_manager.remove_ticket_type(original):
+                    return t('tickets.messages.ticket_type_delete_failure')
+                result = t('tickets.messages.ticket_type_delete_success', type_name=original)
+            else:
+                name = changes['name']
+                if name != original and name in self.ticket_types:
+                    return t('tickets.messages.ticket_type_exists', type_name=name)
+                data = {'admin_users': [], 'admin_roles': [], **(snapshot or {}), **changes}
+                if original is not None and original != name:
+                    if not await self.db_manager.rename_ticket_type(original, name, data):
+                        return t('tickets.messages.ticket_type_rename_failure')
+                elif not await self.db_manager.upsert_ticket_type(name, data):
+                    return t('tickets.messages.ticket_type_upsert_failure')
+                result = t('tickets.messages.ticket_type_saved', type_name=name)
+            await self._refresh_ticket_types()
+            return result
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -75,8 +106,11 @@ class TicketsCog(commands.Cog):
         ):
             logging.info("Closed deleted ticket thread %s", fmt_channel(payload.thread or payload.thread_id))
 
-    async def is_admin_for_type(self, user: discord.Member, ticket_type: str | None = None) -> bool:
-        """Type admins have authority only over their own tickets."""
+    async def is_admin_for_type(self, user: discord.Member | discord.User, ticket_type: str | None = None) -> bool:
+        """All ticket grants are scoped to the configured guild."""
+        guild = getattr(user, 'guild', None)
+        if guild is None or guild.id != self.main_conf['guild_id']:
+            return False
         for settings in (self.conf, self.ticket_types.get(ticket_type, {})):
             if user.id in settings.get('admin_users', []):
                 return True
@@ -668,7 +702,7 @@ class TicketsCog(commands.Cog):
         await self._refresh_ticket_types()
         return True
 
-    async def change_admin(self, interaction, target, *, action, kind, ticket_type):
+    async def change_admin(self, interaction, target, *, action, kind, ticket_type, snapshot):
         """Apply one selection and show the resulting global and per-type grants."""
         key = 'admin_roles' if kind == 'role' else 'admin_users'
         async with self._admin_lock:
@@ -676,13 +710,16 @@ class TicketsCog(commands.Cog):
             if not await self.is_admin_for_type(interaction.user):
                 await interaction.followup.send(t('tickets.messages.admin_no_permission'), ephemeral=True)
                 return
-            if ticket_type != 'global' and action == 'add' and target.id in self.conf.get(key, []):
+            if ticket_type is not None and (snapshot is None or self.ticket_types.get(ticket_type) is not snapshot):
+                await interaction.followup.send(t('tickets.messages.ticket_type_missing'), ephemeral=True)
+                return
+            if ticket_type is not None and action == 'add' and target.id in self.conf.get(key, []):
                 notice = (t('tickets.messages.admin_global_role_exists') if kind == 'role'
                           else t('tickets.messages.admin_global_user_exists'))
                 await interaction.followup.send(notice, ephemeral=True)
                 return
             try:
-                if ticket_type == 'global':
+                if ticket_type is None:
                     success = await self._change_global_admin(key, target.id, action)
                 else:
                     success = await self._change_type_admin(ticket_type, key, target.id, action)
@@ -694,7 +731,7 @@ class TicketsCog(commands.Cog):
         if not success:
             message = (t('tickets.messages.admin_add_failed', mention=target.mention) if action == 'add'
                        else t('tickets.messages.admin_remove_failed', mention=target.mention))
-        elif ticket_type == 'global':
+        elif ticket_type is None:
             message = (t('tickets.messages.admin_add_global', mention=target.mention) if action == 'add'
                        else t('tickets.messages.admin_remove_global', mention=target.mention))
         elif action == 'add':

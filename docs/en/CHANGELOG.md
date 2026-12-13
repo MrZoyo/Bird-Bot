@@ -7,6 +7,16 @@
 
 This file preserves the release notes that previously lived at the bottom of `README.md`. Entries describe the code at the time of each release; current runtime behavior is documented in [FEATURES.md](FEATURES.md).
 
+## 2.2.2 — 2026-12-13
+
+- Skip private threads and threads under ignored channels. Team-up boards recheck source and voice room visibility on each refresh. Live voice counts are private and scoped to channels the caller can see.
+- Check guild membership, current authority and the original category on ticket management actions. Retry archiving without changing the original closure record. Skip automatic moderation when the admin-channel exemption cannot be verified.
+- Prevent duplicate giveaway publication, validate the entire duration and reject extensions after the deadline. Refresh a saved extension without adding time again. Fix participant navigation and split long winner lists.
+- Count only guild activity, including new reactions on older messages. Preserve voice sessions across reconnects and commit manual adjustments with their audit entries. Enforce signature cooldown slots on concurrent edits.
+- Pause private room quotes when booster eligibility is uncertain. Preserve independent room permissions, retire replaced check-in controls and keep invite links with unknown creators. Improve welcome feedback, spy reveals and dice messages.
+
+No schema or dependency changes. Preserve server overrides and merge the new locale keys. Verify `role.signature.helper_role_id` when room bonuses are enabled, or set `privateroom.booster_discount_hours: 0` to disable the bonus. Board sources and voice rooms must be visible to the default role with no explicit view denial.
+
 ## 2.2.1 — 2026-12-13
 
 - Serialize entries and withdrawals from both giveaway panels. Close entries at the deadline and allow newcomers into unrestricted draws. Early and scheduled draws save one result before posting it. Delivery failures cannot change the winners. Use `/ga_cancel` to cancel a draw. Deleting its message alone leaves it active.

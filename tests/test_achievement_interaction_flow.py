@@ -100,18 +100,6 @@ class FakeBot:
         return self.users.get(user_id)
 
 
-class FakeAchievementDB:
-    def __init__(self, events):
-        self.events = events
-
-    async def apply_manual_changes(self, member_id, changes, operation):
-        self.events.append(("db_apply", member_id, changes, operation))
-        return True
-
-    async def log_manual_operation(self, operator_id, member_id, operation, changes):
-        self.events.append(("db_log", operator_id, member_id, operation, changes))
-
-
 def _install_achievement_config(monkeypatch):
     def translate(key, **kwargs):
         text = ACHIEVEMENT_TEXT[key]
@@ -135,42 +123,39 @@ def _install_achievement_config(monkeypatch):
     )
 
 
-def test_confirmation_button_applies_changes_logs_then_edits_original(monkeypatch):
+def test_confirmation_button_applies_changes_and_audit_once(monkeypatch, tmp_path):
     async def scenario():
         _install_achievement_config(monkeypatch)
-        events = []
-        db = FakeAchievementDB(events)
-        bot = FakeBot(FakeAchievementCog())
-        view = ConfirmationView(
-            bot,
-            member_id=555,
-            reactions=2,
-            messages=3,
-            time_spent=120,
-            operation="increase",
-            db_manager=db,
-        )
-        interaction = FakeInteraction(user=SimpleNamespace(id=999), events=events)
+        db = AchievementDatabaseManager(str(tmp_path / "manual.db"))
+        await db.initialize_database()
+        try:
+            bot = FakeBot(FakeAchievementCog())
+            events = []
+            interaction = FakeInteraction(user=SimpleNamespace(id=999), events=events)
+            view = ConfirmationView(bot, 555, 2, 3, 120, "increase", db)
+            await asyncio.gather(view.confirm.callback(interaction), view.confirm.callback(FakeInteraction(events=[])))
+            assert view.is_finished()
+            assert events[-1] == ("edit_original", "**Operation increase complete!**")
+            entry, = await db.get_all_operations()
+            assert entry[:6] == (999, 555, "increase", 3, 2, 120)
 
-        await asyncio.gather(view.confirm.callback(interaction), view.confirm.callback(FakeInteraction(events=[])))
-        assert view.is_finished()
+            await db._execute_write("""
+                CREATE TEMP TRIGGER reject_audit BEFORE INSERT ON achievement_operation
+                BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END
+            """)
+            rejected = ConfirmationView(bot, 555, 2, 1, 120, "decrease", db)
+            await rejected.confirm.callback(interaction)
+            assert events[-1] == ("edit_original", "**Error processing request!**")
+            assert await db.get_leaderboard("message") == [(555, 3)]
+            assert await db.get_all_operations() == [entry]
 
-        expected_changes = {
-            "message_count": 3,
-            "reaction_count": 2,
-            "time_spent": 120,
-        }
-        assert events == [
-            ("response_edit", None),
-            ("db_apply", 555, expected_changes, "increase"),
-            ("db_log", 999, 555, "increase", expected_changes),
-            ("edit_original", "**Operation increase complete!**"),
-        ]
-        events.clear()
-        cancelled = ConfirmationView(bot, 555, 2, 3, 120, "increase", db)
-        await cancelled.cancel.callback(interaction)
-        await cancelled.confirm.callback(interaction)
-        assert events == [("response_edit", None), ("defer", False)]
+            events.clear()
+            cancelled = ConfirmationView(bot, 555, 2, 3, 120, "increase", db)
+            await cancelled.cancel.callback(interaction)
+            await cancelled.confirm.callback(interaction)
+            assert events == [("response_edit", None), ("defer", False)]
+        finally:
+            await db.close()
 
     asyncio.run(scenario())
 
@@ -284,7 +269,7 @@ def test_confirmation_timeout_edits_message_when_present(monkeypatch):
             messages=0,
             time_spent=0,
             operation="increase",
-            db_manager=FakeAchievementDB(events),
+            db_manager=None,
         )
         view.message = SimpleNamespace(edit=AsyncMock())
 

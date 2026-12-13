@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import discord
 
@@ -15,6 +16,8 @@ from bot.utils.giveaway_db import GiveawayDatabaseManager
 
 
 GIVEAWAY_TEXT = {
+    "giveaway.draft_inactive": "inactive",
+    "giveaway.eligibility_unavailable": "unavailable",
     "giveaway.giveaway_join_button_label": "Join",
     "giveaway.giveaway_exit_button_label": "Exit",
     "giveaway.giveaway_already_joined_message": "already joined",
@@ -186,28 +189,6 @@ class FakeBot:
         return None
 
 
-class FakeDraftDB:
-    def __init__(self):
-        self.insert_args = None
-        self.insert_kwargs = None
-
-    async def fetch_all_giveaway_ids(self):
-        return []
-
-    async def insert_giveaway(self, *args, **kwargs):
-        self.insert_args = args
-        self.insert_kwargs = kwargs
-
-
-class FakeDraftCog:
-    def __init__(self):
-        self.giveaways = {}
-        self.saved = []
-
-    async def save_giveaways(self, giveaway_id, view):
-        self.saved.append((giveaway_id, view))
-
-
 def _install_view_config(monkeypatch):
     monkeypatch.setattr(giveaway_views, "t", lambda key: GIVEAWAY_TEXT[key])
 
@@ -303,13 +284,16 @@ def test_giveaway_panel_keeps_image_for_ended_state_from_attachment_filename(mon
         record=record,
         participant_count=2,
         status="ended",
-        winners=["<@101>"],
+        winners=[f"<@{10**18 + i}>" for i in range(99)],
         disabled=True,
     )
     embed = view.format_embed()
 
     assert embed.image.url == "attachment://prize.png"
     assert embed.title == "[ENDED] Giveaway: Prize"
+    fields = [f.value for f in embed.fields if f.name == "Winner list"]
+    assert all(len(value) <= 1024 for value in fields)
+    assert ", ".join(fields).split(", ") == view.winners
 
 
 def test_giveaway_draft_uses_embed_panel(monkeypatch):
@@ -327,7 +311,7 @@ def test_giveaway_draft_uses_embed_panel(monkeypatch):
         image_filename="prize.png",
     )
 
-    view = GiveawayDraftView(FakeBot(), FakeDraftDB(), state)
+    view = GiveawayDraftView(FakeBot(), None, state)
     components = view.to_components()
     embed = view.format_embed()
 
@@ -346,15 +330,16 @@ def test_giveaway_draft_uses_embed_panel(monkeypatch):
     assert embed.fields[-1].value == "prize.png"
 
 
-def test_giveaway_draft_publish_sends_v2_panel_and_persists(monkeypatch):
+def test_giveaway_draft_publish_sends_v2_panel_and_persists(tmp_path, monkeypatch):
     async def scenario():
         _install_view_config(monkeypatch)
         monkeypatch.setattr(giveaway_modals, "t", _fake_t)
         events = []
         channel = FakePublishChannel(10, events)
-        cog = FakeDraftCog()
+        cog = SimpleNamespace(giveaways={})
         bot = FakeBot(channel=channel, cog=cog)
-        db = FakeDraftDB()
+        db = GiveawayDatabaseManager(str(tmp_path / 'draft.db'))
+        await db.initialize_database()
         state = GiveawayDraftState(
             creator_id=123,
             giveaway_channel_id=10,
@@ -368,19 +353,20 @@ def test_giveaway_draft_publish_sends_v2_panel_and_persists(monkeypatch):
         view = GiveawayDraftView(bot, db, state)
         interaction = FakeInteraction(FakeUser(123, "User", "user", "<@123>"), events)
 
-        await view.publish(interaction)
+        await asyncio.gather(view.publish(interaction), view.publish(_interaction(123)))
+        assert sum(event[0] == "channel_send" for event in events) == 1
 
         assert events[0] == ("defer", False, {})
         embed = channel.send_kwargs["embed"]
         assert embed.title == "Giveaway: Prize"
         assert (embed.fields[3].name, embed.fields[3].value) == ("Participants", "in progress")
         assert channel.send_kwargs["view"].to_components()[0]["type"] == 1
-        assert db.insert_args[0] == cog.saved[0][0]
-        assert db.insert_args[4] == 1
-        assert db.insert_args[5] == "Prize"
-        assert db.insert_kwargs["provider"] == "Default Provider"
-        assert db.insert_kwargs["ui_version"] == 2
-        assert cog.giveaways[db.insert_args[0]].message_id == 901
+        (giveaway_id,) = await db.fetch_all_giveaway_ids()
+        record = await db.fetch_giveaway(giveaway_id)
+        assert record["winner_number"] == 1 and record["prizes"] == "Prize"
+        assert record["provider"] == "Default Provider" and record["ui_version"] == 2
+        assert cog.giveaways[str(giveaway_id)].message_id == 901
+        assert await db.load_giveaway_views() == [(str(giveaway_id), "10", "901")]
         assert interaction.edits[0]["content"] is None
         assert interaction.edits[0]["embed"].title == "Published"
         assert interaction.edits[0]["view"].to_components() == []
@@ -447,6 +433,29 @@ def test_giveaway_concurrent_join_and_exit_from_both_panels(tmp_path, monkeypatc
         await asyncio.gather(legacy.participate(late_join), panel.exit(late_exit))
         assert all(u.followup.messages[0]["content"] == "ended" for u in (late_join, late_exit))
         assert sorted(map(int, await cog.db.fetch_participant_ids(1))) == list(range(2, 11))
+
+    asyncio.run(scenario())
+
+
+def test_participant_list_navigation(tmp_path, monkeypatch):
+    async def scenario():
+        cog, _ = await _build_command_cog(tmp_path, monkeypatch)
+        cog.fetch_participant_ids = AsyncMock(return_value=[str(i) for i in range(1, 52)])
+        request = _interaction(99)
+        request.response.send_message = AsyncMock(return_value=Mock(spec=discord.InteractionCallbackResponse))
+        await GiveawayCog.ga_participant.callback(cog, request, "1")
+        first = request.response.send_message.await_args.kwargs
+        view = first["view"]
+        assert view.previous_button.disabled and not view.next_button.disabled
+        assert first["embed"].description.splitlines()[-1] == "50. <@50>"
+
+        for button, last in ((view.next_button, True), (view.next_button, True), (view.previous_button, False)):
+            click = _interaction(99)
+            await button.callback(click)
+            edit, = click.edits
+            assert edit["view"] is view
+            assert view.next_button.disabled == last and view.previous_button.disabled != last
+            assert edit["embed"].description == ("51. <@51>\n" if last else first["embed"].description)
 
     asyncio.run(scenario())
 

@@ -21,11 +21,12 @@ class InviteCleanupSummary:
     skipped_whitelist: int = 0
     skipped_young: int = 0
     skipped_missing_created_at: int = 0
+    skipped_missing_creator: int = 0
     failed: int = 0
 
     @property
     def skipped_total(self) -> int:
-        return self.skipped_whitelist + self.skipped_young + self.skipped_missing_created_at
+        return self.skipped_whitelist + self.skipped_young + self.skipped_missing_created_at + self.skipped_missing_creator
 
     def log(self, source: str) -> None:
         logging.info(
@@ -60,16 +61,20 @@ async def _process_invite(bot, guild, invite, settings, summary, now):
                       getattr(invite, "code", "unknown"))
         return
 
-    code = normalize_invite_code(getattr(invite, "code", ""))
-    inviter = getattr(invite, "inviter", None)
-    if code in settings.invite_code_whitelist or await _is_whitelisted_creator(bot, inviter, guild, settings):
-        summary.skipped_whitelist += 1
-        logging.debug("[InviteCleaner] Skipping whitelisted invite %s from %s.", code, fmt_user(inviter))
-        return
-
     age = now - as_aware_utc(created_at)
     if age <= timedelta(days=settings.max_age_days):
         summary.skipped_young += 1
+        return
+
+    code = normalize_invite_code(getattr(invite, "code", ""))
+    inviter = getattr(invite, "inviter", None)
+    listed = code in settings.invite_code_whitelist
+    if not listed and not getattr(inviter, "id", None):
+        summary.skipped_missing_creator += 1
+        return
+    if listed or await _is_whitelisted_creator(bot, inviter, guild, settings):
+        summary.skipped_whitelist += 1
+        logging.debug("[InviteCleaner] Skipping whitelisted invite %s from %s.", code, fmt_user(inviter))
         return
 
     if summary.dry_run:
@@ -112,14 +117,11 @@ def _audit_reason(settings: InviteCleanerSettings) -> str:
 
 async def _is_whitelisted_creator(
     bot,
-    inviter: discord.User | discord.Member | None,
+    inviter: discord.User | discord.Member,
     guild: discord.Guild,
     settings: InviteCleanerSettings,
 ) -> bool:
-    if inviter is None:
-        return False
-
-    inviter_id = getattr(inviter, "id", None)
+    inviter_id = inviter.id
     if inviter_id in settings.invite_creator_whitelist:
         return True
 
@@ -128,14 +130,11 @@ async def _is_whitelisted_creator(
         return True
 
     member = inviter if isinstance(inviter, discord.Member) else guild.get_member(inviter_id)
-    if member is None and inviter_id is not None:
+    if member is None:
         try:
             member = await guild.fetch_member(inviter_id)
         except discord.NotFound:
             return False
-
-    if member is None:
-        return False
 
     permissions = getattr(member, "guild_permissions", None)
     if getattr(permissions, "administrator", False):

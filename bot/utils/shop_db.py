@@ -680,6 +680,12 @@ class ShopDatabaseManager(BaseDatabaseManager):
             logging.error(f"Error creating checkin embed record: {e}")
             return False
 
+    async def is_active_checkin_panel(self, channel_id: int, message_id: int) -> bool:
+        return bool(await self._fetchone(
+            "SELECT 1 FROM shop_checkin_embeds WHERE channel_id = ? AND message_id = ? AND is_active = 1",
+            (channel_id, message_id),
+        ))
+
     async def get_active_checkin_embeds(self) -> List[Dict[str, Any]]:
         """Get all active checkin embeds."""
         try:

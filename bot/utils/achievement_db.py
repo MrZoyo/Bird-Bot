@@ -273,37 +273,6 @@ class AchievementDatabaseManager(BaseDatabaseManager):
                 'checkin_combo': 0
             }
 
-    async def create_user_if_not_exists(self, user_id: int) -> bool:
-        """Create a user record if it doesn't exist."""
-        try:
-            await self._execute_write(
-                "INSERT OR IGNORE INTO achievements (user_id) VALUES (?)",
-                (user_id,),
-            )
-            return True
-        except Exception as e:
-            logging.error("Error creating user record for %s: %s", fmt_user(user_id), e)
-            return False
-
-    async def create_monthly_user_if_not_exists(self, user_id: int, year: int, month: int) -> bool:
-        """Create a monthly user record if it doesn't exist."""
-        try:
-            await self._execute_write(
-                "INSERT OR IGNORE INTO monthly_achievements "
-                "(user_id, year, month) VALUES (?, ?, ?)",
-                (user_id, year, month),
-            )
-            return True
-        except Exception as e:
-            logging.error(
-                "Error creating monthly user record for %s (%s-%s): %s",
-                fmt_user(user_id),
-                year,
-                month,
-                e,
-            )
-            return False
-
     async def update_achievement_count(
         self,
         user_id: int,
@@ -529,88 +498,39 @@ class AchievementDatabaseManager(BaseDatabaseManager):
             logging.error("Error getting active voice sessions for %s: %s", fmt_user(user_id), e)
             return []
 
-    async def log_manual_operation(
-        self,
-        operator_id: int,
-        target_id: int,
-        operation: str,
-        changes: Dict[str, int],
-    ) -> bool:
-        """Log a manual operation on achievements."""
-        try:
-            await self._execute_write(
-                "INSERT INTO achievement_operation "
-                "(user_id, target_user_id, operation, message_count, "
-                "reaction_count, time_spent) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    operator_id,
-                    target_id,
-                    operation,
-                    changes.get('message_count', 0),
-                    changes.get('reaction_count', 0),
-                    changes.get('time_spent', 0),
-                ),
-            )
-            return True
-        except Exception as e:
-            logging.error(f"Error logging manual operation: {e}")
-            return False
-
     async def apply_manual_changes(
-        self,
-        target_id: int,
-        changes: Dict[str, int],
-        operation: str,
+        self, target_id: int, changes: Dict[str, int], operation: str, *, operator_id: int,
     ) -> bool:
-        """Apply manual changes to user achievements."""
+        """Commit the adjustment and its audit entry together."""
+        if operation not in {"increase", "decrease"}:
+            raise ValueError("Invalid achievement operation")
+        amounts = tuple(changes.get(key, 0) for key in ("message_count", "reaction_count", "time_spent"))
+        deltas = amounts if operation == "increase" else tuple(-value for value in amounts)
         async with self._get_persistent_connection_lock():
             db = await self._get_persistent_connection()
             try:
-                # Create user if not exists
-                await self._execute_on_connection(
-                    db,
-                    "INSERT OR IGNORE INTO achievements (user_id) VALUES (?)",
-                    (target_id,),
-                )
-
-                # Apply changes based on operation
-                if operation == 'increase':
-                    await self._execute_on_connection(
-                        db,
-                        "UPDATE achievements SET "
-                        "message_count = message_count + ?, "
-                        "reaction_count = reaction_count + ?, "
-                        "time_spent = time_spent + ? "
-                        "WHERE user_id = ?",
-                        (
-                            changes.get('message_count', 0),
-                            changes.get('reaction_count', 0),
-                            changes.get('time_spent', 0),
-                            target_id,
-                        ),
-                    )
-                elif operation == 'decrease':
-                    await self._execute_on_connection(
-                        db,
-                        "UPDATE achievements SET "
-                        "message_count = message_count - ?, "
-                        "reaction_count = reaction_count - ?, "
-                        "time_spent = time_spent - ? "
-                        "WHERE user_id = ?",
-                        (
-                            changes.get('message_count', 0),
-                            changes.get('reaction_count', 0),
-                            changes.get('time_spent', 0),
-                            target_id,
-                        ),
-                    )
-
+                await self._execute_on_connection(db, """
+                    INSERT INTO achievements (user_id, message_count, reaction_count, time_spent)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        message_count = message_count + excluded.message_count,
+                        reaction_count = reaction_count + excluded.reaction_count,
+                        time_spent = time_spent + excluded.time_spent
+                """, (target_id, *deltas))
+                async with db.execute("""
+                    INSERT INTO achievement_operation
+                    (user_id, target_user_id, operation, message_count, reaction_count, time_spent)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (operator_id, target_id, operation, *amounts)) as cursor:
+                    if cursor.rowcount != 1:
+                        raise RuntimeError("Missing achievement audit entry")
                 await db.commit()
                 return True
-            except Exception as e:
+            except BaseException as exc:
                 await db.rollback()
-                logging.error(f"Error applying manual changes: {e}")
+                if not isinstance(exc, Exception):
+                    raise
+                logging.exception("Cannot adjust achievements for %s by %s", fmt_user(target_id), fmt_user(operator_id))
                 return False
 
     async def get_all_operations(self) -> List[Tuple]:
@@ -625,35 +545,28 @@ class AchievementDatabaseManager(BaseDatabaseManager):
             logging.error(f"Error getting all operations: {e}")
             return []
 
-    async def cleanup_invalid_voice_sessions(self, valid_sessions: List[Tuple[int, int]]) -> bool:
-        """Clean up voice sessions that are no longer valid."""
+    async def reconcile_voice_sessions(self, active: set[tuple[int, int]]) -> None:
+        """Retain known starts and begin missing sessions at the time of observation."""
+        now = datetime.now(timezone.utc).isoformat()
         async with self._get_persistent_connection_lock():
             db = await self._get_persistent_connection()
             try:
-                # Get all current sessions
-                all_sessions = await self._fetchall_on_connection(
-                    db,
-                    "SELECT user_id, channel_id FROM voice_channel_entries",
-                )
-
-                # Find sessions to remove
-                valid_set = set(valid_sessions)
-                to_remove = [session for session in all_sessions if session not in valid_set]
-
-                # Remove invalid sessions
-                for user_id, channel_id in to_remove:
+                stored = set(await self._fetchall_on_connection(
+                    db, "SELECT user_id, channel_id FROM voice_channel_entries",
+                ))
+                for pair in stored - active:
                     await self._execute_on_connection(
-                        db,
-                        "DELETE FROM voice_channel_entries WHERE user_id = ? AND channel_id = ?",
-                        (user_id, channel_id),
+                        db, "DELETE FROM voice_channel_entries WHERE user_id = ? AND channel_id = ?", pair,
                     )
-
+                for pair in active - stored:
+                    await self._execute_on_connection(
+                        db, "INSERT OR IGNORE INTO voice_channel_entries (user_id, channel_id, start_time) "
+                        "VALUES (?, ?, ?)", (*pair, now),
+                    )
                 await db.commit()
-                return True
-            except Exception as e:
+            except BaseException:
                 await db.rollback()
-                logging.error(f"Error cleaning up voice sessions: {e}")
-                return False
+                raise
 
     async def get_extended_leaderboard(
         self,

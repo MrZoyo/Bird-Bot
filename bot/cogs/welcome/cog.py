@@ -124,12 +124,11 @@ class WelcomeCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member):
-        channel = self.bot.get_channel(self.welcome_channel_id)
+        if member.guild.id != self.main_config['guild_id']:
+            return
+        channel = member.guild.get_channel(self.welcome_channel_id)
         if channel:
-            try:
-                await self.send_welcome(member, channel, member.guild.member_count)
-            except Exception:
-                logging.exception("Could not post welcome image for %s", fmt_user(member))
+            await self.send_welcome(member, channel, member.guild.member_count)
         await self.send_welcome_dm(member)
 
     @app_commands.command(
@@ -160,43 +159,31 @@ class WelcomeCog(commands.Cog):
         member = member or interaction.user
         member_number = member_number or member.guild.member_count  # Use the provided member number or the actual member count
 
-        # Call send_welcome and edit the original response with the result
-        await self.send_welcome(member, interaction.channel, member_number, interaction)
-
-        # Only send DM if:
-        # 1. Member is the command user themselves, or
-        # 2. Command is used in admin channel
+        sent = await self.send_welcome(member, interaction.channel, member_number, interaction)
+        results = [t('welcome.preview_sent') if sent else t('welcome.preview_failed')]
         if member == interaction.user or is_admin_channel:
-            await self.send_welcome_dm(member)
-            logging.info("Test welcome message and DM sent to %s", fmt_user(member))
-        else:
-            logging.info(
-                "Test welcome message sent to %s (DM skipped - not admin channel)",
-                fmt_user(member),
-            )
-
-        await interaction.followup.send(
-            f"Test welcome message {'and DM ' if member == interaction.user or is_admin_channel else ''}sent for {member.mention}",
-            ephemeral=True
-        )
+            delivered = await self.send_welcome_dm(member)
+            results.append(t('welcome.preview_dm_sent') if delivered else t('welcome.preview_dm_failed'))
+        await interaction.followup.send(" ".join(results), ephemeral=True)
 
     async def send_welcome(self, member, channel, member_number, interaction=None):
         """A unified method to send a welcome message to a member."""
         if not isinstance(channel, discord.TextChannel):
-            # Ensures we're sending in a text channel
-            return
-
-        avatar_bytes = await self.download_avatar(member.display_avatar.url)
-        welcome_image = self.create_welcome_image(member.display_name if interaction else member.name, member_number, avatar_bytes)
-        discord_file = discord.File(fp=welcome_image, filename='welcome_image.png')
-        welcome_message = self.welcome_text.format(member=member)
-
-        if interaction:
-            # Then send a followup message with the content and the file
-            await interaction.followup.send(content=welcome_message, files=[discord_file])
-        else:
-            # Regular send for non-slash command contexts
-            await channel.send(content=welcome_message, file=discord_file)
+            return False
+        try:
+            avatar_bytes = await self.download_avatar(member.display_avatar.url)
+            name = member.display_name if interaction else member.name
+            image = self.create_welcome_image(name, member_number, avatar_bytes)
+            file = discord.File(fp=image, filename='welcome_image.png')
+            message = self.welcome_text.format(member=member)
+            if interaction:
+                await interaction.followup.send(content=message, file=file, ephemeral=True)
+            else:
+                await channel.send(content=message, file=file)
+            return True
+        except Exception:
+            logging.exception("Could not post welcome image for %s", fmt_user(member))
+            return False
 
     async def send_welcome_dm(self, member):
         """Send a welcome DM to the new member"""
@@ -232,7 +219,8 @@ class WelcomeCog(commands.Cog):
                 embed.set_thumbnail(url=self.bot.user.avatar.url)
 
             # Add the rules text and channel mention
-            rules_channel = member.guild.get_channel(int(self.dm_config.get('rules_channel_id')))
+            rules_id = self.dm_config.get('rules_channel_id')
+            rules_channel = member.guild.get_channel(int(rules_id)) if rules_id else None
             if rules_channel:
                 embed.add_field(
                     name=t('welcome.dm.rules_title'),
@@ -257,8 +245,10 @@ class WelcomeCog(commands.Cog):
                 await member.send(embed=embed, file=file, view=view)
             else:
                 await member.send(embed=embed, view=view)
+            return True
 
         except discord.Forbidden:
             logging.warning("Could not send welcome DM to %s - DMs are closed", fmt_user(member))
         except Exception as e:
             logging.error("Error sending welcome DM to %s: %s", fmt_user(member), str(e))
+        return False

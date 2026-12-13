@@ -7,6 +7,7 @@ from discord import app_commands
 from discord.app_commands import locale_str
 from discord.ext import commands, tasks
 
+from bot.cogs.create_invitation.visibility import allowed_source, publicly_visible
 from bot.cogs.teamup_art import teamup_thumbnail
 from bot.utils import config, fmt_channel
 from bot.utils.components_v2 import clear_legacy_message_payload
@@ -82,8 +83,12 @@ class TeamupDisplayCog(commands.Cog):
     
     def _entry(self, invitation, game: str) -> Entry | None:
         channel = self.bot.get_channel(invitation['voice_channel_id'])
-        if not channel:
-            # Cache misses never change the underlying invitation lifecycle.
+        guild_id = self.main_config['guild_id']
+        source = self.bot.get_channel(invitation['invitation_channel_id'])
+        ignored = config.get_config('invitation', silent=True).get('ignore_channel_ids', ())
+        if (not allowed_source(source, guild_id, ignored)
+                or not publicly_visible(source, guild_id) or not publicly_visible(channel, guild_id)):
+            # Local invitations stay operable. Do not copy restricted content to shared boards.
             return None
         user = channel.guild.get_member(invitation['user_id']) or self.bot.get_user(invitation['user_id'])
         name = strip_discord_mentions(user.display_name) if user else ''
@@ -172,8 +177,8 @@ class TeamupDisplayCog(commands.Cog):
 
     async def update_display_board(self, channel_id: int, message_id: int):
         channel = self.bot.get_channel(channel_id)
-        if not channel:
-            logging.warning("Display board channel not found: %s", fmt_channel(channel_id))
+        if not channel or channel.guild.id != self.main_config['guild_id']:
+            logging.warning("Display board channel not found in configured guild: %s", fmt_channel(channel_id))
             return False
         try:
             return await self._sync_pages(channel, message_id, await self.create_display_pages())
@@ -212,7 +217,7 @@ class TeamupDisplayCog(commands.Cog):
         
         try:
             # Check permissions
-            if not channel.permissions_for(interaction.guild.me).send_messages:
+            if channel.guild.id != self.main_config['guild_id'] or not channel.permissions_for(interaction.guild.me).send_messages:
                 await interaction.followup.send(t('teamup_display.messages.permission_error'), ephemeral=True)
                 return
             

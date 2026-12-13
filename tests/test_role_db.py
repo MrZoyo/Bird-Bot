@@ -17,20 +17,17 @@ def test_role_views_and_signature_state_round_trip(tmp_path):
         assert await db.get_all_role_views(table="starsign_views") == []
 
         assert await db.get_signature_remaining_changes(42) == 3
-        assert await db.find_available_time_slot(42) == 1
 
-        assert await db.update_user_signature(42, "ready", 1) is True
+        assert (await db.update_user_signature(42, "ready")).status == "saved"
         signature = await db.get_user_signature(42)
         assert signature["signature"] == "ready"
         assert signature["change_time1"] is not None
         assert signature["is_disabled"] in (0, False)
         assert await db.get_signature_remaining_changes(42) == 2
-        assert await db.find_available_time_slot(42) == 2
 
-        assert await db.update_user_signature(42, "ready 2", 2) is True
-        assert await db.update_user_signature(42, "ready 3", 3) is True
+        assert (await db.update_user_signature(42, "ready 2")).status == "saved"
+        assert (await db.update_user_signature(42, "ready 3")).status == "saved"
         assert await db.get_signature_remaining_changes(42) == 0
-        assert await db.find_available_time_slot(42) is None
 
         old_change_time = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
         async with connect_database(db.db_path) as raw_db:
@@ -45,11 +42,14 @@ def test_role_views_and_signature_state_round_trip(tmp_path):
             await raw_db.commit()
 
         assert await db.get_signature_remaining_changes(42, cooldown_days=7) == 3
-        assert await db.find_available_time_slot(42, cooldown_days=7) == 1
         assert await db.get_signature_remaining_changes(42, cooldown_days=14) == 0
-        assert await db.find_available_time_slot(42, cooldown_days=14) is None
 
+        assert (await db.update_user_signature(42, "blocked", cooldown_days=14)).status == "cooldown"
+        assert (await db.update_user_signature(42, "renewed", cooldown_days=7)).remaining == 2
+        assert (await db.get_user_signature(42))["change_time1"] != old_change_time
         assert await db.toggle_signature_permission(42, True) is True
+        assert (await db.update_user_signature(42, "blocked")).status == "disabled"
+        assert (await db.get_user_signature(42))["signature"] == "renewed"
         assert (await db.get_user_signature(42))["is_disabled"] in (1, True)
 
         assert await db.clear_user_signature(42) is True

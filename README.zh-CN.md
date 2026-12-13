@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/zh-CN/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.1-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.1">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.2-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.2">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -230,6 +230,10 @@ uv sync --frozen --python 3.12.3
 检查上游配置模板变化，并把相关新键应用到本地 YAML。重启 Bot，检查启动日志中是否有跳过的 cog 或迁移错误。
 
 需要时，数据库 schema 迁移会在启动阶段执行。生产 checkout 包含服务器专用 locale 或图片修改时，切勿使用 `git reset --hard` 或其他强制覆盖式更新。
+
+### 从 2.2.1 升级到 2.2.2
+
+无需迁移数据库或更新依赖。保留本服定制并合并新增文案。启用私人房助力加成时，请确认 `role.signature.helper_role_id` 有效，关闭加成可设置 `privateroom.booster_discount_hours: 0`。确认需要上组队板的来源和语音房对默认身份组可见，且没有明确禁止查看的权限覆盖。
 
 ### 从 2.2.0 升级到 2.2.1
 

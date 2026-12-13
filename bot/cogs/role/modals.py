@@ -29,44 +29,17 @@ class SignatureModal(discord.ui.Modal):
         cooldown_days = resolve_signature_cooldown_days(signature_config)
         role_db = RoleDatabaseManager(role_cog.main_config['db_path'])
 
-        # Check if user is disabled
-        signature_data = await role_db.get_user_signature(interaction.user.id)
-        if signature_data and signature_data['is_disabled']:
-            await interaction.followup.send(t('role.signature.disabled_message'), ephemeral=True)
-            return
-
-        # Find available time slot
-        available_slot = await role_db.find_available_time_slot(
-            interaction.user.id,
-            cooldown_days=cooldown_days,
+        result = await role_db.update_user_signature(
+            interaction.user.id, str(self.signature), cooldown_days=cooldown_days,
         )
-        if available_slot is None:
-            # Cannot change signature yet
-            current_sig = signature_data['signature'] if signature_data else "无"
-            await interaction.followup.send(
-                t('role.signature.cooldown_message',
-                  signature=current_sig,
-                  max_changes=DEFAULT_SIGNATURE_MAX_CHANGES,
-                  cooldown_days=cooldown_days),
-                ephemeral=True
-            )
-            return
-
-        # Update signature
-        if await role_db.update_user_signature(interaction.user.id, str(self.signature), available_slot):
-            # Calculate remaining changes
-            remaining_times = await role_db.get_signature_remaining_changes(
-                interaction.user.id,
-                cooldown_days=cooldown_days,
-            )
-
-            await interaction.followup.send(
-                t('role.signature.success_message',
-                  signature=str(self.signature),
-                  remaining_times=remaining_times,
-                  max_changes=DEFAULT_SIGNATURE_MAX_CHANGES,
-                  cooldown_days=cooldown_days),
-                ephemeral=True
-            )
+        if result.status == 'disabled':
+            message = t('role.signature.disabled_message')
+        elif result.status == 'cooldown':
+            message = t('role.signature.cooldown_message', signature=result.signature,
+                        max_changes=DEFAULT_SIGNATURE_MAX_CHANGES, cooldown_days=cooldown_days)
+        elif result.status == 'saved':
+            message = t('role.signature.success_message', signature=result.signature, remaining_times=result.remaining,
+                        max_changes=DEFAULT_SIGNATURE_MAX_CHANGES, cooldown_days=cooldown_days)
         else:
-            await interaction.followup.send(t('role.signature.update_failed_message'), ephemeral=True)
+            message = t('role.signature.update_failed_message')
+        await interaction.followup.send(message, ephemeral=True)

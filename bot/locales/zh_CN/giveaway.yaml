@@ -89,3 +89,18 @@ giveaway_edit_save_failed_message: 活动消息更新失败，已尝试恢复原
 giveaway_edit_saved_message: '抽奖 {giveaway_id} 已更新，原有报名资格已保留。'
 giveaway_edit_cancelled_message: 已放弃本次修改，原活动保持不变。
 giveaway_edit_error_message: 编辑操作出错，详情已写入日志。请重新打开 /ga_change 核对当前活动设置。
+
+draft_inactive: 该草稿正在发布或已经关闭，请检查现有活动。
+requirements_unavailable: 当前无法使用成就数据，请清除参与限制或在恢复成就功能后再保存。
+eligibility_unavailable: 暂时无法核对参与资格，请稍后重试或联系管理员。
+publish_rejected: 本次活动未发布，请检查公告频道和日志后重试。
+publish_uncertain: 发布状态待核对，草稿已关闭。请先核对公告频道和活动 {giveaway_id}，避免重复发布。
+extension_invalid: 请输入有效的正整数分钟数，且截止日期不得超出可表示的范围。
+extension_saved: 抽奖 {giveaway_id} 已延期至 {deadline}。
+extension_pending: 抽奖 {giveaway_id} 已延期至 {deadline}。公告面板未更新，请点下方按钮重试刷新，无需再次延期。
+refresh_button: 仅刷新截止时间
+refresh_done: 公告面板已更新。
+refresh_failed: 刷新失败，请稍后再试。
+dm_invalid: 请填写非空私信内容，最多 2000 个字符。
+dm_summary: 已送达 {sent} 人，未送达 {failed} 人。
+dm_failed: 未送达名单：{users}

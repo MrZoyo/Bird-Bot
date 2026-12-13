@@ -30,13 +30,14 @@ class JoinRedTeamButton(discord.ui.Button):
         await self.view_ref.join_red_team(interaction, self)
 
 
-class RandomSpyButton(discord.ui.Button):
-    def __init__(self, view):
+class SpyActionButton(discord.ui.Button):
+    def __init__(self, view, *, reveal=False):
         super().__init__(
-            label=t('spymode.random_button_label'),
+            label=t('spymode.result_button_label') if reveal else t('spymode.random_button_label'),
             style=discord.ButtonStyle.secondary,
         )
         self.view_ref = view
+        self.reveal = reveal
 
     async def callback(self, interaction: discord.Interaction):
         await self.view_ref.random_spy(interaction, self)
@@ -61,7 +62,7 @@ class SpyModeView(discord.ui.View):
 
         self.add_item(JoinBlueTeamButton(self))
         self.add_item(JoinRedTeamButton(self))
-        self.add_item(RandomSpyButton(self))
+        self.add_item(SpyActionButton(self))
 
     async def join_blue_team(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._join(interaction, self.blue_team, self.red_team)
@@ -93,138 +94,72 @@ class SpyModeView(discord.ui.View):
         if interaction.user != self.command_user:
             await interaction.followup.send(t('spymode.spymode_wrong_user_message'), ephemeral=True)
             return
-        if self.start_lock.locked() or self.is_finished():
+        # A delayed start click must never act as a request to reveal the spies.
+        if self.start_lock.locked() or self.is_finished() or button.reveal != self.started:
             return
         async with self.start_lock:
-            await self._advance(interaction, button)
+            if button.reveal:
+                await self._reveal(interaction)
+            else:
+                await self._start(interaction, button)
 
-    async def _advance(self, interaction, button):
-        if not self.started:
-            if len(self.blue_team) != self.team_size or len(self.red_team) != self.team_size:
-                await interaction.followup.send(t('spymode.spymode_wrong_start_message'), ephemeral=True)
-                return
-            for child in self.children:
-                if child != button:
-                    child.disabled = True
-            if not await self.randomize_spies():
-                await interaction.followup.send(t('spymode.dm_failed'), ephemeral=True)
-                await interaction.message.edit(view=self)
-                return
+    async def _start(self, interaction, button):
+        if len(self.blue_team) != self.team_size or len(self.red_team) != self.team_size:
+            await interaction.followup.send(t('spymode.spymode_wrong_start_message'), ephemeral=True)
+            return
+        for child in self.children:
+            if child != button:
+                child.disabled = True
+        if not await self.randomize_spies():
+            await interaction.followup.send(t('spymode.dm_failed'), ephemeral=True)
+            await interaction.message.edit(view=self)
+            return
 
-            button.label = t('spymode.result_button_label')
-            embed = discord.Embed(
-                title=t('spymode.spymode_embed_start_title', game_id=self.game_id),
-                color=discord.Color.orange(),
-            )
-            game_info = t(
-                'spymode.spymode_gameinfo',
-                name=self.command_user.mention,
-                team_size=self.team_size,
-                spy=self.spy,
-            )
-            embed.add_field(name="", value=game_info, inline=False)
-            embed.add_field(
-                name=t('spymode.blue_team_name', team_size=self.team_size),
-                value="\n".join([u.display_name for u in self.blue_team]),
-                inline=True,
-            )
-            embed.add_field(
-                name=t('spymode.red_team_name', team_size=self.team_size),
-                value="\n".join([u.display_name for u in self.red_team]),
-                inline=True,
-            )
-            embed.set_footer(text=t('spymode.spymode_embed_footer'))
+        embed = self.teams_embed(t('spymode.spymode_embed_start_title', game_id=self.game_id), discord.Color.orange())
+        reveal = SpyActionButton(self, reveal=True)
+        self.remove_item(button).add_item(reveal)
+        try:
             await interaction.message.edit(embed=embed, view=self)
+        except Exception:
+            self.remove_item(reveal).add_item(button)
+            raise
+        self.started = True
 
-            self.started = True
-        else:
-            embed = discord.Embed(
-                title=t('spymode.spymode_embed_end_title', game_id=self.game_id),
-                color=discord.Color.red(),
-            )
-            game_info = t(
-                'spymode.spymode_gameinfo',
-                name=self.command_user.mention,
-                team_size=self.team_size,
-                spy=self.spy,
-            )
-            embed.add_field(name="", value=game_info, inline=False)
-            embed.add_field(
-                name=t('spymode.blue_team_name', team_size=self.team_size),
-                value="\n".join([u.display_name for u in self.blue_team]),
-                inline=True,
-            )
-            embed.add_field(
-                name=t('spymode.red_team_name', team_size=self.team_size),
-                value="\n".join([u.display_name for u in self.red_team]),
-                inline=True,
-            )
-            embed.add_field(name="", value="​", inline=False)
-            embed.add_field(
-                name=t('spymode.blue_team_result'),
-                value="\n".join([u.display_name for u in self.blue_team if u in self.spies]),
-                inline=True,
-            )
-            embed.add_field(
-                name=t('spymode.red_team_result'),
-                value="\n".join([u.display_name for u in self.red_team if u in self.spies]),
-                inline=True,
-            )
-            embed.set_footer(text=t('spymode.spymode_embed_footer'))
-            await interaction.message.edit(embed=embed, view=None)
-            self.stop()
+    async def _reveal(self, interaction):
+        embed = self.teams_embed(t('spymode.spymode_embed_end_title', game_id=self.game_id), discord.Color.red())
+        embed.add_field(name="", value="​", inline=False)
+        for label, team in ((t('spymode.blue_team_result'), self.blue_team),
+                            (t('spymode.red_team_result'), self.red_team)):
+            embed.add_field(name=label, value="\n".join(u.display_name for u in team if u in self.spies))
+        await interaction.message.edit(embed=embed, view=None)
+        self.stop()
 
-    async def update_embed(self, interaction: discord.Interaction):
-        embed = discord.Embed(
-            title=t('spymode.spymode_embed_title', game_id=self.game_id),
-            color=discord.Color.blue(),
-        )
+    def teams_embed(self, title, color, *, private=False):
+        embed = discord.Embed(title=title, color=color)
         game_info = t(
             'spymode.spymode_gameinfo',
-            name=self.command_user.mention,
+            name=self.command_user.display_name if private else self.command_user.mention,
             team_size=self.team_size,
             spy=self.spy,
         )
         embed.add_field(name="", value=game_info, inline=False)
-        embed.add_field(
-            name=t('spymode.blue_team_name', team_size=self.team_size),
-            value="\n".join([u.display_name for u in self.blue_team]),
-            inline=True,
-        )
-        embed.add_field(
-            name=t('spymode.red_team_name', team_size=self.team_size),
-            value="\n".join([u.display_name for u in self.red_team]),
-            inline=True,
-        )
-        embed.set_footer(text=t('spymode.spymode_embed_footer'))
+        for label, team in ((t('spymode.blue_team_name', team_size=self.team_size), self.blue_team),
+                            (t('spymode.red_team_name', team_size=self.team_size), self.red_team)):
+            embed.add_field(name=label, value="\n".join(u.display_name for u in team) or "​")
+        if not private:
+            embed.set_footer(text=t('spymode.spymode_embed_footer'))
+        return embed
+
+    async def update_embed(self, interaction: discord.Interaction):
+        embed = self.teams_embed(t('spymode.spymode_embed_title', game_id=self.game_id), discord.Color.blue())
         await interaction.message.edit(embed=embed, view=self)
 
     async def randomize_spies(self):
         if not self.spies:
             self.spies = random.sample(self.blue_team, self.spy) + random.sample(self.red_team, self.spy)
-
-        embed = discord.Embed(
-            title=t('spymode.spymode_embed_saved_title', game_id=self.game_id),
-            color=discord.Color.green(),
+        embed = self.teams_embed(
+            t('spymode.spymode_embed_saved_title', game_id=self.game_id), discord.Color.green(), private=True,
         )
-        game_info = t(
-            'spymode.spymode_gameinfo',
-            name=self.command_user.display_name,
-            team_size=self.team_size,
-            spy=self.spy,
-        )
-        embed.add_field(name="", value=game_info, inline=False)
-        embed.add_field(
-            name=t('spymode.blue_team_name', team_size=self.team_size),
-            value="\n".join([u.display_name for u in self.blue_team]),
-            inline=True,
-        )
-        embed.add_field(
-            name=t('spymode.red_team_name', team_size=self.team_size),
-            value="\n".join([u.display_name for u in self.red_team]),
-            inline=True,
-        )
-
         spy_msg = t('spymode.you_are_spy')
         not_spy_msg = t('spymode.you_are_not_spy')
         for user in self.blue_team + self.red_team:

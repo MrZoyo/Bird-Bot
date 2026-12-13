@@ -41,7 +41,7 @@ The cog restores recorded panels after restart and removes stale database rows f
 Feature key: `invitation`
 Config: `bot/config/invitation.yaml`
 
-CreateInvitationCog creates team-up messages with a direct link to the author's current voice room. It supports explicit `/invt` calls and automatic detection of team-up phrases in ordinary messages.
+CreateInvitationCog creates team-up messages with a direct link to the author's current voice room. It supports explicit `/invt` calls and automatic detection of team-up phrases in ordinary messages. Automatic detection and `/invt` apply only in the configured guild. They skip private threads, ignored channels and their threads, and hidden voice rooms. Keyword logs record the user, channel and match count.
 
 Automatic detection first requires a marker (`缺`, `等`, `=`, `＝`, or `q`) followed by a count. Only after this base match succeeds does the detector inspect the character before the marker. A standalone `1`, `１`, or `一` selects the gentler single-person prompt. For example, `1q4` and `一等全世界` qualify, while `1等`, `一q`, and the ordinary phrase `稍微一等` do not trigger detection.
 
@@ -65,7 +65,7 @@ Invitation text and displayed signatures remove `@everyone`, `@here`, `<@ID>`, a
 Feature key: `teamup_display`
 Config: `bot/config/teamup_display.yaml`
 
-TeamupDisplayCog maintains one or more live boards for active team-up invitations. Boards group entries by the game types stored in SQLite, use direct room links, and refresh every two minutes.
+TeamupDisplayCog maintains one or more live boards for active team-up invitations. Boards group entries by the game types stored in SQLite, use direct room links, and refresh every two minutes. Each refresh checks the source and voice room again. Both must be visible to the default role with no explicit view denial. Invitations to public rooms can remain in restricted text channels without appearing on boards. A cache miss temporarily hides the entry.
 
 Each room has at most one active invitation. Boards show invitations published within the last five minutes, controlled by `display.invitation_expire_minutes`. Republishing in the same room restarts that window; expired entries disappear on the next refresh without ending the invitation or disabling its full buttons. Both full buttons use the same persistent lifecycle. Full, replacement, or room deletion ends the invitation and removes its buttons. Completed, successfully synchronized history is retained for 14 days. The background refresh interval remains fixed at two minutes; `display.refresh_interval_minutes` is a compatibility field.
 
@@ -104,7 +104,7 @@ WelcomeCog reacts to member joins with a configurable welcome-channel message, a
 Feature key: `achievements`
 Config: `bot/config/achievements.yaml`
 
-AchievementCog records reactions, messages, voice time, and check-in statistics. It exposes member progress, monthly views, category rankings, a button-driven `/rank` panel, and audited administrator adjustments.
+AchievementCog records reactions, messages, voice time, and check-in statistics. It exposes member progress, monthly views, category rankings, a button-driven `/rank` panel, and audited administrator adjustments. Only events in the configured guild count. On reconnect, ongoing voice sessions retain their start times. Missing sessions begin when the member is observed online. Each manual adjustment commits with its audit entry.
 
 The current, non-monthly `/achievements` page uses a Components v2 container with native separators between achievement categories. Its large thumbnail uses the queried user's custom avatar first, then the bot's custom avatar, then the user's default Discord avatar. Dated monthly views remain embeds.
 
@@ -146,7 +146,7 @@ The signature subsystem checks voice-time eligibility through achievement data. 
 Feature key: `shop`
 Config: `bot/config/shop.yaml`
 
-ShopCog provides a point balance, transaction history, daily check-in, and makeup check-in. The public check-in panel is persistent and shows each user private feedback for check-in and query actions.
+ShopCog provides a point balance, transaction history, daily check-in, and makeup check-in. The public check-in panel is persistent and shows each user private feedback for check-in and query actions. Replacing a panel retires the old buttons in that channel. Panels in other channels remain active.
 
 The example config awards 10 points for a daily check-in, charges 50 points per makeup check-in, and permits three makeup check-ins per month. Deployments can change all three values. Makeup validation prevents dates before the first manual check-in and recalculates streak data after a successful write.
 
@@ -190,7 +190,7 @@ Config: `bot/config/privateroom.yaml`, `bot/config/role.yaml`
 
 PrivateRoomCog sells time-limited private voice rooms through Shop balances. It creates the configured Discord channel structure, stores ownership and expiry in SQLite, applies voice-activity and booster discounts, and removes expired rooms.
 
-Boosters receive 30 extra voice hours by default when calculating purchase and renewal discounts. Override this with `privateroom.booster_discount_hours`, or set it to zero to disable the bonus. Eligibility uses the role configured in `role.signature.helper_role_id`.
+Boosters receive 30 extra voice hours by default when calculating purchase and renewal discounts. Override this with `privateroom.booster_discount_hours`, or set it to zero to disable the bonus. Eligibility uses the role configured in `role.signature.helper_role_id`. Quotes use the member supplied with the interaction. If eligibility or last month’s voice time cannot be verified, quoting pauses. New installations need AchievementCog to initialize monthly records.
 
 The example config grants 31 days for a purchase, allows renewal during the final seven days, and extends a renewal by 31 days. A normal renewal extends from the stored `end_date`; a stale active room whose date has already passed extends from the current time, so the user is not charged for elapsed days.
 
@@ -220,7 +220,7 @@ TicketsCog uses private Discord threads. Ticket types, panel locations, thread r
 
 The cog provides modal confirmation, pending/accepted/closed states, automatic administrator membership, DM notifications with jump links, persistent controls, and statistics. DM failures do not stop ticket creation or closure.
 
-Claiming a ticket requires global or matching ticket-type admin rights. Only one claim can succeed. Participants can add collaborators and use the original panel to close a ticket. The `/tickets_close` command requires admin rights. If Discord explicitly rejects an addition, the bot releases the new membership record so the user can retry. Check actual membership after a timeout or server error.
+Claiming a ticket requires global or matching ticket-type admin rights. Only one claim can succeed. Participants can add collaborators and use the original panel to close a ticket. The `/tickets_close` command requires admin rights. If Discord explicitly rejects an addition, the bot releases the new membership record so the user can retry. Check actual membership after a timeout or server error. Type management checks permissions and the original type at submission. After an archive failure, administrators can repeat `/tickets_close` to disable controls and archive the thread while preserving the original closer and reason.
 
 Startup recovery selects only tickets marked open in the database. Closed records do not enter its count, message-update queue, or batch delays. Within one cog instance, repeated or concurrent ready events preserve completed recovery work and retry failed operations. Logs distinguish registered views from successful message updates.
 
@@ -257,7 +257,7 @@ BanCog provides permanent bans, scheduled temporary bans, Discord timeouts, and 
 
 A replacement ban issued by the bot supersedes the earlier timer. If the guild is temporarily unavailable, the bot keeps the record for a later scan. A moderator receives a warning if a manual ban succeeds but the bot cannot save the deadline. After an unban request fails, check Discord and the audit log before acting. A later sanction may belong to another moderator.
 
-Feature access uses the role and user lists in `ban.yaml`. The notification channel and temporary-ban return link can be updated through commands. Durations accept values such as `30m`, `12h`, `7d`, and `2w`; Discord limits timeouts to 28 days. Spam defense is disabled by default. Its example duration is one day, and it deletes the previous hour of message history. Older `delete_message_days` settings remain compatible. The defense exempts the guild owner, Discord administrators, configured Ban administrators, and members who can send messages in `main.admin_channel_id`. Temporary-ban DMs remind users who clicked a malicious advertisement to enable multi-factor authentication before rejoining.
+Feature access uses the role and user lists in `ban.yaml`. The notification channel and temporary-ban return link can be updated through commands. Durations accept values such as `30m`, `12h`, `7d`, and `2w`; Discord limits timeouts to 28 days. Spam defense is disabled by default. Its example duration is one day, and it deletes the previous hour of message history. Older `delete_message_days` settings remain compatible. The defense exempts the guild owner, Discord administrators, configured Ban administrators, and members who can send messages in `main.admin_channel_id`. Temporary-ban DMs remind users who clicked a malicious advertisement to enable multi-factor authentication before rejoining. If the configured admin channel is unavailable and the exemption cannot be verified, automatic moderation skips the action and logs a warning.
 
 | Command | Purpose |
 | --- | --- |
@@ -280,7 +280,7 @@ Feature access uses the role and user lists in `ban.yaml`. The notification chan
 Feature key: `invite_guard`
 Config: `bot/config/invite_guard.yaml`
 
-InviteGuardCog combines invite cleanup with an invite leaderboard. The cleanup task scans the configured guild, deletes old invites outside the code and creator whitelists, and supports dry-run mode. The example config uses a three-day maximum age and a 24-hour interval.
+InviteGuardCog combines invite cleanup with an invite leaderboard. The cleanup task scans the configured guild, deletes old invites outside the code and creator whitelists, and supports dry-run mode. The example config uses a three-day maximum age and a 24-hour interval. Cleanup preserves links with missing creator information or temporarily unverifiable exemptions.
 
 The leaderboard compares cached and current Discord invite `uses` values when members join. It stores inviter totals, member attribution locks, join/leave counts, and invite-link metadata. Rejoins do not grant another reward.
 
@@ -315,7 +315,7 @@ Config: `bot/config/giveaway.yaml`
 
 GiveawayCog uses a modal-based draft flow for prize details, duration, provider, activity requirements, winner count, and an optional image. Published giveaways use persistent join controls and private join/leave feedback.
 
-Giveaway state, participants, and winners live in SQLite. The cog restores active giveaway controls after restart, supports cancellation and early ending, and isolates individual DM failures while contacting winners.
+Giveaway state, participants, and winners live in SQLite. The cog restores active giveaway controls after restart, supports cancellation and early ending, and isolates individual DM failures while contacting winners. Unrestricted draws can run independently. Entry requirements need AchievementCog. Check the activity and channel before retrying an uncertain publication. `/ga_time_extend` accepts positive minutes only before the deadline. If the extension was saved but the panel failed to update, use the refresh button. Repeating the command adds more time.
 
 | Command | Purpose |
 | --- | --- |
@@ -341,7 +341,7 @@ Config: none
 
 DnDCog evaluates dice expressions containing signed constants and dice terms. Standard dice such as `d6` roll from 1 through 6; a zero-prefixed term such as `d06` rolls from 0 through 6. Expressions can contain multiple terms, and `5#3+4d6` repeats an expression five times.
 
-Each call permits at most 100 dice per term and 1,000 sides per die.
+A call allows up to 100 repetitions and 100 dice across all terms and repetitions, with up to 1,000 sides per die. Expressions are limited to 200 characters and replies to 2,000 characters.
 
 | Command | Purpose |
 | --- | --- |
@@ -352,7 +352,7 @@ Each call permits at most 100 dice per term and 1,000 sides per die.
 Feature key: `spymode`
 Config: none
 
-SpyModeCog creates a two-team signup panel for members of the command author's voice channel. The author selects the team size and spies per team, starts the game after signup, and the bot sends secret roles through DMs before the reveal stage.
+SpyModeCog creates a two-team signup panel for members of the command author's voice channel. The author selects the team size and spies per team, starts the game after signup, and the bot sends secret roles through DMs before the reveal stage. If a DM fails, the host can retry delivery of the original roles to the remaining players. A separate reveal button becomes available once everyone has received a role.
 
 | Command | Purpose |
 | --- | --- |
@@ -365,7 +365,7 @@ SpyModeCog creates a two-team signup panel for members of the command author's v
 Feature key: `checkstatus`
 Config: none beyond `main.yaml`
 
-CheckStatusCog samples aggregate voice activity every ten minutes and stores the counts in SQLite. Operators can inspect the current voice state, generate day/month/year charts, or read the configured main, keyword, and room-activity logs. `/where_is` and the `Where Is` member context menu return private voice-location results with a jump button.
+CheckStatusCog samples aggregate voice activity every ten minutes and stores the counts in SQLite. Operators can inspect the current voice state, generate day/month/year charts, or read the configured main, keyword, and room-activity logs. `/where_is` and the `Where Is` member context menu return private voice-location results with a jump button. Live counts are private and include only channels visible to the caller. Up to 23 active categories are listed, with all visible categories included in totals. Long member lists show how many names were omitted. Historical charts retain guild-wide totals.
 
 | Command | Purpose |
 | --- | --- |

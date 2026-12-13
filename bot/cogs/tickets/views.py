@@ -143,6 +143,7 @@ class AdminTypeSelectView(discord.ui.View):
         self.action_type = action_type
         self.target_type = target_type
         self.target_id = target_id
+        self.snapshots = cog.ticket_types.copy()
 
         options = [
             discord.SelectOption(
@@ -157,7 +158,7 @@ class AdminTypeSelectView(discord.ui.View):
                 discord.SelectOption(
                     label=type_name,
                     description=type_data.get('description', '')[:100],
-                    value=type_name
+                    value=f"type:{type_name}"
                 )
             )
 
@@ -171,7 +172,8 @@ class AdminTypeSelectView(discord.ui.View):
         self.add_item(select)
 
     async def select_callback(self, interaction: discord.Interaction):
-        selected_type = interaction.data['values'][0]
+        value = interaction.data['values'][0]
+        selected_type = None if value == 'global' else value.removeprefix('type:')
         await interaction.response.defer(ephemeral=True)
 
         if self.target_type == 'role':
@@ -185,6 +187,7 @@ class AdminTypeSelectView(discord.ui.View):
 
         await self.cog.change_admin(
             interaction, target, action=self.action_type, kind=self.target_type, ticket_type=selected_type,
+            snapshot=self.snapshots.get(selected_type),
         )
 
 
@@ -193,6 +196,7 @@ class TypeSelectView(discord.ui.View):
         super().__init__()
         self.cog = cog
         self.action = action  # 'edit' or 'delete'
+        self.snapshots = cog.ticket_types.copy()
 
         if not cog.ticket_types:
             return
@@ -216,6 +220,11 @@ class TypeSelectView(discord.ui.View):
     async def select_callback(self, interaction: discord.Interaction):
         selected_type = interaction.data['values'][0]
 
+        if not await self.cog._require_admin(interaction):
+            return
+        if selected_type not in self.snapshots or self.cog.ticket_types.get(selected_type) is not self.snapshots[selected_type]:
+            await interaction.response.send_message(t('tickets.messages.ticket_type_missing'), ephemeral=True)
+            return
         if self.action == 'edit':
             modal = TicketTypeModal(self.cog, edit_type=selected_type)
             await interaction.response.send_modal(modal)
@@ -236,37 +245,23 @@ class DeleteConfirmView(discord.ui.View):
         super().__init__()
         self.cog = cog
         self.type_name = type_name
+        self.snapshot = cog.ticket_types.get(type_name)
 
     @discord.ui.button(label="确认删除", style=discord.ButtonStyle.danger, emoji="🗑️")
     async def confirm_delete(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.is_finished():
+            return await interaction.response.defer()
+        self.stop()
         try:
-            if self.type_name in self.cog.ticket_types:
-                ok = await self.cog.db_manager.remove_ticket_type(self.type_name)
-                if not ok:
-                    await interaction.response.send_message(
-                        t('tickets.messages.ticket_type_delete_failure'),
-                        ephemeral=True,
-                    )
-                    return
-                await self.cog._refresh_ticket_types()
-
-                await interaction.response.send_message(
-                    t('tickets.messages.ticket_type_delete_success').format(type_name=self.type_name),
-                    ephemeral=True
-                )
-
-            else:
-                await interaction.response.send_message(
-                    f"❌ 工单类型 '{self.type_name}' 不存在",
-                    ephemeral=True
-                )
-        except Exception as e:
-            logging.error(f"Error deleting ticket type: {e}")
-            await interaction.response.send_message(
-                "❌ 删除失败，请联系管理员",
-                ephemeral=True
-            )
+            message = await self.cog.save_type(interaction.user, self.type_name, self.snapshot, None)
+        except Exception:
+            logging.exception("Could not delete ticket type")
+            message = t('tickets.messages.ticket_type_delete_failure')
+        await interaction.response.edit_message(content=message, embed=None, view=None)
 
     @discord.ui.button(label="取消", style=discord.ButtonStyle.secondary, emoji="❌")
     async def cancel_delete(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("已取消删除操作", ephemeral=True)
+        if self.is_finished():
+            return await interaction.response.defer()
+        self.stop()
+        await interaction.response.edit_message(content=t('tickets.messages.ticket_type_cancelled'), embed=None, view=None)

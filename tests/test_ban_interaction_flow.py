@@ -338,6 +338,8 @@ def test_spam_defense_exempts_all_admin_paths(monkeypatch):
                 FakeMessage(user, guild, source_channel, "allowed @everyone"),
             )
 
+        guild.channels.clear()
+        await BanCog.on_message(cog, FakeMessage(users[-1], guild, source_channel, "allowed @everyone"))
         assert events == []
 
     asyncio.run(scenario())

@@ -138,8 +138,12 @@ class GiveawayDatabaseManager(BaseDatabaseManager):
         image_url=None,
         image_filename=None,
         ui_version=1,
+        giveaway_channel_id=None,
     ) -> None:
         async with connect_database(self.db_path) as db:
+            await db.execute('BEGIN IMMEDIATE')
+            if await db.execute_fetchall('SELECT 1 FROM giveaway WHERE giveaway_id=?', (giveaway_id,)):
+                raise ValueError('Giveaway ID already exists')
             await db.execute(
                 'INSERT INTO giveaway '
                 '(giveaway_id, message_id, starttime, duration, winner_number, '
@@ -152,6 +156,11 @@ class GiveawayDatabaseManager(BaseDatabaseManager):
                  reaction_req, message_req, timespent_req,
                  provider, image_url, image_filename, ui_version),
             )
+            if giveaway_channel_id is not None:
+                await db.execute(
+                    'INSERT INTO giveaway_views (giveaway_id, giveaway_channel_id, message_id) VALUES (?, ?, ?)',
+                    (giveaway_id, giveaway_channel_id, message_id),
+                )
             await db.commit()
 
     async def fetch_giveaway(self, giveaway_id) -> Optional[Dict[str, Any]]:
@@ -237,7 +246,7 @@ class GiveawayDatabaseManager(BaseDatabaseManager):
             )
             await db.commit()
 
-    async def update_giveaway_settings(self, expected, changes) -> bool:
+    async def update_giveaway_settings(self, expected, changes, *, deadline=None) -> bool:
         """Compare and save settings without overwriting participants or winners.
 
         A draft is stale when another admin changes settings, the message moves,
@@ -249,6 +258,12 @@ class GiveawayDatabaseManager(BaseDatabaseManager):
         assignments = ', '.join(f'{column} = ?' for column in changes)
         condition = ' AND '.join(f'{column} IS ?' for column in compared)
         async with connect_database(self.db_path) as db:
+            if deadline is not None:
+                # A different writer can hold the database beyond the original deadline.
+                await db.execute('BEGIN IMMEDIATE')
+                if datetime.now(deadline.tzinfo) >= deadline:
+                    await db.rollback()
+                    return False
             cursor = await db.execute(
                 f'UPDATE giveaway SET {assignments} '
                 f'WHERE giveaway_id = ? AND is_end = 0 AND {condition}',

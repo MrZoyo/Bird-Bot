@@ -20,6 +20,8 @@ CHECKSTATUS_TEXT = {
     "checkstatus.current_channel_name_message": "Channel",
     "checkstatus.current_channel_members_message": "Members",
     "checkstatus.error_generic": "error {error}",
+    "checkstatus.more_members": "plus {count}",
+    "checkstatus.more_categories": "plus {count}",
     "checkstatus.uncategorized": "Other",
     "checkstatus.voice_stats_title": "Voice Stats",
     "checkstatus.voice_stats_category_value": "people={people}; channels={channels}",
@@ -130,6 +132,11 @@ def test_where_is_sends_voice_link_embed_and_join_button(monkeypatch):
         assert message["embed"].fields[1].value == "Target\nFriend"
         assert message["view"].children[0].label == "Join"
 
+        channel.members = [SimpleNamespace(display_name="🎲" * 32)] * 32
+        await cog._send_where_is(interaction, member)
+        names = interaction.followup.messages[-1]["embed"].fields[1].value
+        assert names.endswith("plus 17") and len(names.encode("utf-16-le")) <= 2048
+
     asyncio.run(scenario())
 
 
@@ -137,16 +144,16 @@ def test_check_voice_status_counts_active_categories(monkeypatch):
     async def scenario():
         _install_checkstatus_translations(monkeypatch)
         events = []
-        gaming = SimpleNamespace(name="Gaming")
-        quiet = SimpleNamespace(name="Quiet")
-        guild = SimpleNamespace(
-            voice_channels=[
-                SimpleNamespace(category=gaming, members=[object(), object()]),
-                SimpleNamespace(category=gaming, members=[]),
-                SimpleNamespace(category=quiet, members=[object()]),
-                SimpleNamespace(category=None, members=[object()]),
-            ],
-        )
+        def room(category, size, visible=True):
+            def permissions(user):
+                return SimpleNamespace(view_channel=visible)
+            parent = SimpleNamespace(name=category, permissions_for=permissions) if category else None
+            return SimpleNamespace(category=parent, members=[object()] * size, permissions_for=permissions)
+
+        guild = SimpleNamespace(voice_channels=[
+            room("Gaming", 2), room("Gaming", 0), room("Quiet", 1), room(None, 1),
+            room("Hidden", 10, visible=False),
+        ])
         cog = object.__new__(CheckStatusCog)
         interaction = FakeInteraction(events=events)
         interaction.guild = guild
@@ -154,9 +161,10 @@ def test_check_voice_status_counts_active_categories(monkeypatch):
         await CheckStatusCog.check_voice_status.callback(cog, interaction)
 
         assert events == [
-            ("defer", False),
+            ("defer", True),
             ("followup", "Voice Stats"),
         ]
+        assert interaction.followup.messages[0]["ephemeral"]
         embed = interaction.followup.messages[0]["embed"]
         assert embed.fields[0].name == "Gaming"
         assert embed.fields[0].value == "people=2; channels=1"
@@ -165,6 +173,12 @@ def test_check_voice_status_counts_active_categories(monkeypatch):
         assert embed.fields[2].name == "Other"
         assert embed.fields[-2].value == "4"
         assert embed.fields[-1].value == "3"
+
+        guild.voice_channels.extend(room(str(i), 1) for i in range(21))
+        await CheckStatusCog.check_voice_status.callback(cog, interaction)
+        embed = interaction.followup.messages[-1]["embed"]
+        assert len(embed.fields) == 25 and embed.footer.text == "plus 1"
+        assert embed.fields[-2].value == "25"
 
     asyncio.run(scenario())
 

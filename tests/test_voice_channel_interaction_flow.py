@@ -86,14 +86,6 @@ class FakeUser:
     voice: object | None = None
 
 
-class FakeOverwrite:
-    def __init__(self):
-        self.values = {}
-
-    def update(self, **kwargs):
-        self.values.update(kwargs)
-
-
 class FakeVoiceChannel:
     def __init__(self, channel_id, events):
         self.id = channel_id
@@ -101,13 +93,15 @@ class FakeVoiceChannel:
         self.events = events
         self.guild = SimpleNamespace(default_role=SimpleNamespace(id=1, name="@everyone"))
         self.permission_calls = []
-        self._overwrite = FakeOverwrite()
+        self._overwrite = discord.PermissionOverwrite()
 
     def overwrites_for(self, target):
         self.events.append(("overwrites_for", target.id))
-        return self._overwrite
+        return discord.PermissionOverwrite.from_pair(*self._overwrite.pair())
 
     async def set_permissions(self, target, **kwargs):
+        await asyncio.sleep(0)
+        self._overwrite = kwargs["overwrite"]
         self.events.append(("set_permissions", target.id, kwargs))
         self.permission_calls.append({
             "target": target,
@@ -157,12 +151,12 @@ def _build_view(monkeypatch, events, *, soundboard_enabled=True, room_type="publ
     db = FakeVoiceDB(events)
     bot = SimpleNamespace(
         user=SimpleNamespace(avatar=None),
-        get_channel=lambda channel_id: voice_channel if channel_id == voice_channel.id else None,
+        fetch_channel=AsyncMock(return_value=voice_channel),
     )
     view = RoomControlPanelView(
         bot,
         voice_channel,
-        creator,
+        creator.id,
         db,
         soundboard_enabled=soundboard_enabled,
         room_type=room_type,
@@ -189,9 +183,9 @@ def test_room_access_updates_permissions_db_and_panel(monkeypatch, initial, acti
         assert [event[0] for event in events] == [
             "defer", "overwrites_for", "set_permissions", "db_set_room_type", "panel_edit", "followup",
         ]
-        assert voice_channel.permission_calls[0]["overwrite"].values == {
-            "use_soundboard": False, "view_channel": True, "connect": connect,
-        }
+        assert voice_channel._overwrite == discord.PermissionOverwrite(
+            use_soundboard=False, view_channel=True, connect=connect,
+        )
         assert db.room_type_updates == [(222, expected)]
         assert view.room_type == expected
         assert panel_message.edits[0]["embed"].color.value == color
@@ -223,38 +217,26 @@ def test_lock_button_rejects_user_outside_managed_voice_channel(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_soundboard_button_toggles_permissions_db_and_embed_for_owner(monkeypatch):
+def test_owner_updates_room_and_soundboard_without_waiting_for_gateway(monkeypatch):
     async def scenario():
-        events = []
-        view, _, voice_channel, creator, db = _build_view(
-            monkeypatch,
-            events,
-            soundboard_enabled=True,
-        )
-        panel_message = FakePanelMessage(events)
-        interaction = FakeInteraction(
-            user=creator,
-            message=panel_message,
-            events=events,
-        )
-
-        await view.soundboard_callback(interaction)
-
-        event_names = [event[0] for event in events]
-        assert event_names == [
-            "defer",
-            "overwrites_for",
-            "set_permissions",
-            "db_set_soundboard",
-            "panel_edit",
-            "followup",
-        ]
-        assert voice_channel._overwrite.values == {"use_soundboard": False}
-        assert voice_channel.permission_calls[0]["overwrite"] is voice_channel._overwrite
-        assert db.soundboard_updates == [(222, False)]
-        assert view.soundboard_enabled is False
-        assert "soundboard=关闭" in panel_message.edits[0]["embed"].description
-        assert interaction.followup.messages[0]["content"] == "soundboard disabled"
+        for soundboard_first in (True, False):
+            events = []
+            view, bot, channel, creator, db = _build_view(monkeypatch, events)
+            panel = FakePanelMessage(events)
+            channel._overwrite.update(view_channel=True, connect=True, use_soundboard=True)
+            bot.get_channel = lambda _: FakeVoiceChannel(222, events)
+            actions = [view.lock_callback, view.soundboard_callback]
+            if soundboard_first:
+                actions.reverse()
+            await asyncio.gather(*(action(FakeInteraction(user=creator, message=panel, events=events))
+                                   for action in actions))
+            assert channel._overwrite == discord.PermissionOverwrite(
+                view_channel=True, connect=False, use_soundboard=False,
+            )
+            assert db.room_type_updates == [(222, "private")]
+            assert db.soundboard_updates == [(222, False)]
+            assert "soundboard=关闭" in panel.edits[-1]["embed"].description
+            assert ("followup", "soundboard disabled") in events
 
     asyncio.run(scenario())
 
@@ -282,7 +264,7 @@ def test_soundboard_button_rejects_non_owner_before_channel_lookup(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_cleanup_rechecks_occupancy_and_verifies_missing_channels():
+def test_cleanup_rechecks_occupancy_and_verifies_missing_channels(monkeypatch):
     async def scenario():
         room = SimpleNamespace(
             id=1, category=None, voice_states={}, guild=SimpleNamespace(unavailable=False), delete=AsyncMock(),
@@ -305,8 +287,16 @@ def test_cleanup_rechecks_occupancy_and_verifies_missing_channels():
                 discord.NotFound(SimpleNamespace(status=404, reason="gone"), "gone"),
             ]),
         )
-        cog.restore_control_panels = AsyncMock()
+        _install_translations(monkeypatch)
+        cog.handle_channel = AsyncMock()
+        cog.channel_configs = {room.id: {"type": "public"}}
+        await cog.on_voice_state_update(object(), SimpleNamespace(channel=room), SimpleNamespace(channel=room))
+        cog.handle_channel.assert_not_awaited()
+        message = SimpleNamespace(edit=AsyncMock())
+        room.fetch_message = AsyncMock(return_value=message)
+        cog.db.fetch_control_panels = AsyncMock(return_value=[(1, 42, 3, 0, "private")])
         await cog.on_ready()
+        assert message.edit.await_args.kwargs["view"].creator_id == 42
         room.delete.assert_not_awaited()
         cog.db.delete_temp_channel.assert_not_awaited()
         await cog.cleanup_task()

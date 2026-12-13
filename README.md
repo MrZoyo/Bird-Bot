@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/en/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.1-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.1">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.2-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.2">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -232,6 +232,10 @@ uv sync --frozen --python 3.12.3
 Review upstream config-template changes and apply relevant keys to the local YAML files. Restart the bot and inspect startup logs for skipped cogs or migration errors.
 
 Database schema migrations run during startup where required. Never use `git reset --hard` or another force-overwriting update on a production checkout with server-specific locale or image changes.
+
+### Upgrading from 2.2.1 to 2.2.2
+
+No schema or dependency changes. Preserve server overrides and merge the new locale keys. Verify `role.signature.helper_role_id` when room bonuses are enabled, or set `privateroom.booster_discount_hours: 0` to disable the bonus. Board sources and voice rooms must be visible to the default role with no explicit view denial.
 
 ### Upgrading from 2.2.0 to 2.2.1
 

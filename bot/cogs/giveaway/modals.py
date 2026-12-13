@@ -1,4 +1,5 @@
 import datetime
+import io
 import logging
 import random
 import re
@@ -33,6 +34,9 @@ class GiveawayDraftState:
     published: bool = False
     image_changed: bool = False
     timespent_seconds_override: int | None = None
+
+    def needs_achievements(self):
+        return bool(self.message_limit or self.reaction_limit or self.timespent_limit_seconds)
 
     @property
     def provider_or_default(self) -> str:
@@ -118,6 +122,10 @@ class GiveawayCreateModal(GiveawayModal):
         if self.draft_view and not await self.draft_view.interaction_check(interaction):
             return
         duration_minutes = parse_duration_to_minutes(self.duration.value)
+        try:
+            datetime.datetime.now() + datetime.timedelta(minutes=duration_minutes)
+        except OverflowError:
+            duration_minutes = 0
         if duration_minutes <= 0:
             await interaction.response.send_message(
                 t('giveaway.giveaway_duration_invalid_message'),
@@ -236,6 +244,11 @@ class GiveawayImageModal(GiveawayModal):
             filename=filename,
             description=t('giveaway.giveaway_image_description'),
         )
+        # Publication, cancellation or another save can finish during the download.
+        if self.draft_view.inactive:
+            image_file.close()
+            await interaction.followup.send(t('giveaway.draft_inactive'), ephemeral=True)
+            return
         self._close_existing_image()
         self.state.image_file = image_file
         self.state.image_filename = filename
@@ -255,6 +268,7 @@ class GiveawayDraftView(ui.View):
         self.db = db
         self.state = state
         self.published_giveaway_id: str | None = None
+        self.saving = False
 
         self.edit_button = ui.Button(
             label=t('giveaway.giveaway_draft_edit_button'),
@@ -280,8 +294,15 @@ class GiveawayDraftView(ui.View):
 
         self.populate_panel()
 
+    @property
+    def inactive(self):
+        return self.saving or self.state.published or self.is_finished()
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.state.creator_id:
+            if self.inactive:
+                await interaction.response.send_message(t('giveaway.draft_inactive'), ephemeral=True)
+                return False
             return True
         await interaction.response.send_message(
             t('giveaway.giveaway_draft_owner_only_message'),
@@ -381,95 +402,86 @@ class GiveawayDraftView(ui.View):
                 )
 
     async def publish(self, interaction: discord.Interaction):
-        if self.state.published:
-            await interaction.response.send_message(
-                t('giveaway.giveaway_already_published_message'),
-            )
+        if not await self.interaction_check(interaction):
             return
         if not self.state.prizes or self.state.duration_minutes <= 0:
-            await interaction.response.send_message(
-                t('giveaway.giveaway_draft_missing_basic_message'),
-            )
+            await interaction.response.send_message(t('giveaway.giveaway_draft_missing_basic_message'))
             return
-
-        await interaction.response.defer()
-        giveaway_channel = self.bot.get_channel(self.state.giveaway_channel_id)
-        if giveaway_channel is None:
-            await interaction.followup.send(
-                t('giveaway.giveaway_channel_missing_message'),
-            )
+        if self.state.needs_achievements() and not self.bot.get_cog('AchievementCog'):
+            await interaction.response.send_message(t('giveaway.requirements_unavailable'), ephemeral=True)
             return
+        self.saving = True
+        try:
+            await interaction.response.defer()
+            await self._publish_once(interaction)
+        finally:
+            self.saving = False
 
+    async def _publish_once(self, interaction):
+        channel = self.bot.get_channel(self.state.giveaway_channel_id)
+        if channel is None:
+            await interaction.followup.send(t('giveaway.giveaway_channel_missing_message'))
+            return
         giveaway_id = await self.generate_giveaway_id()
         starttime = datetime.datetime.now().isoformat()
-        record = self._build_record(giveaway_id, starttime, image_url=None)
+        image = self.state.image_file
+        record = self._build_record(giveaway_id, starttime, image_url=image.uri if image else None)
+        panel = GiveawayPanelView(self.bot, giveaway_id, channel.id, record=record)
+        payload = {'embed': panel.format_embed(), 'view': panel}
+        if image:
+            # discord.py closes sent files. Keep the original for a definitive rejection.
+            image.reset()
+            payload['files'] = [discord.File(
+                io.BytesIO(image.fp.read()), filename=image.filename, description=image.description,
+            )]
+        try:
+            message = await channel.send(**payload)
+        except Exception as exc:
+            logging.exception("Could not send giveaway %s", giveaway_id)
+            if isinstance(exc, discord.HTTPException) and 400 <= exc.status < 500:
+                await interaction.followup.send(t('giveaway.publish_rejected'), ephemeral=True)
+            else:
+                self.stop()
+                await interaction.followup.send(t('giveaway.publish_uncertain', giveaway_id=giveaway_id), ephemeral=True)
+            return
 
-        files = []
-        if self.state.image_file is not None:
-            files.append(self.state.image_file)
-            record['image_url'] = self.state.image_file.uri
-
-        panel_view = GiveawayPanelView(
-            self.bot,
-            giveaway_id,
-            self.state.giveaway_channel_id,
-            record=record,
-            participant_count=0,
-        )
-        send_kwargs = {
-            'embed': panel_view.format_embed(),
-            'view': panel_view,
-        }
-        if files:
-            send_kwargs['files'] = files
-        message = await giveaway_channel.send(**send_kwargs)
-
-        image_url = None
-        if self.state.image_file is not None and message.attachments:
-            image_url = message.attachments[0].url
-            record['image_url'] = image_url
-            panel_view = GiveawayPanelView(
-                self.bot,
-                giveaway_id,
-                self.state.giveaway_channel_id,
-                record=record,
-                participant_count=0,
+        record['message_id'] = message.id
+        if image and message.attachments:
+            record['image_url'] = message.attachments[0].url
+        try:
+            # The activity and its persistent panel are committed together.
+            await self.db.insert_giveaway(
+                giveaway_id, message.id, starttime, record['duration'], record['winner_number'],
+                record['prizes'], record['description'], record['creator_id'], None,
+                record['reaction_req'], record['message_req'], record['timespent_req'],
+                provider=record['provider'], image_url=record['image_url'], image_filename=record['image_filename'],
+                ui_version=2, giveaway_channel_id=channel.id,
             )
-            await message.edit(embed=panel_view.format_embed(), view=panel_view)
-
-        await self.db.insert_giveaway(
-            giveaway_id,
-            message.id,
-            starttime,
-            self.state.duration_minutes,
-            self.state.winner_number,
-            self.state.prizes,
-            self.state.description,
-            interaction.user.id,
-            None,
-            self.state.reaction_limit,
-            self.state.message_limit,
-            self.state.timespent_limit_seconds,
-            provider=self.state.provider_or_default,
-            image_url=image_url,
-            image_filename=self.state.image_filename,
-            ui_version=2,
-        )
-
-        panel_view.message_id = message.id
-        giveaway_cog = self.bot.get_cog('GiveawayCog')
-        if giveaway_cog:
-            giveaway_cog.giveaways[giveaway_id] = panel_view
-            await giveaway_cog.save_giveaways(giveaway_id, panel_view)
+        except Exception:
+            logging.exception("Could not register giveaway %s", giveaway_id)
+            try:
+                await message.delete()
+            except Exception:
+                logging.exception("Could not remove unregistered giveaway %s", giveaway_id)
+                self.stop()
+                await interaction.followup.send(t('giveaway.publish_uncertain', giveaway_id=giveaway_id), ephemeral=True)
+                return
+            await interaction.followup.send(t('giveaway.publish_rejected'), ephemeral=True)
+            return
 
         self.state.published = True
-        self.disable_all_items()
+        if image:
+            image.close()
+        panel.message_id = message.id
+        if cog := self.bot.get_cog('GiveawayCog'):
+            cog.giveaways[giveaway_id] = panel
         self.populate_panel(published_giveaway_id=giveaway_id)
-        await interaction.edit_original_response(
-            content=None,
-            embed=self.format_embed(),
-            view=self,
-        )
+        try:
+            await interaction.edit_original_response(content=None, embed=self.format_embed(), view=self)
+        except (discord.HTTPException, OSError):
+            logging.exception("Could not update draft for published giveaway %s", giveaway_id)
+            await interaction.followup.send(t('giveaway.giveaway_published_message', giveaway_id=giveaway_id),
+                                            ephemeral=True)
 
     def _build_record(self, giveaway_id, starttime, image_url):
         return {
@@ -493,11 +505,6 @@ class GiveawayDraftView(ui.View):
             'ui_version': 2,
         }
 
-    def disable_all_items(self):
-        for item in self.walk_children():
-            if hasattr(item, 'disabled'):
-                item.disabled = True
-
     async def generate_giveaway_id(self):
         existing_ids = {str(giveaway_id) for giveaway_id in await self.db.fetch_all_giveaway_ids()}
         while True:
@@ -506,23 +513,22 @@ class GiveawayDraftView(ui.View):
                 return giveaway_id
 
 
+_DURATION_PART = re.compile(r"(\d+)\s*(weeks?|days?|hours?|minutes?|mins?|[wdhm])\s*", re.IGNORECASE)
+_MINUTES = {"w": 7 * 24 * 60, "d": 24 * 60, "h": 60, "m": 1}
+
+
 def parse_duration_to_minutes(duration_text: str) -> int:
-    matches = re.findall(
-        r'(\d+)(w|week|weeks|d|day|days|h|hour|hours|m|min|mins|minute|minutes)',
-        duration_text,
-    )
-    duration_in_minutes = 0
-    for duration_value, duration_unit in matches:
-        value = int(duration_value)
-        if duration_unit.startswith('w'):
-            duration_in_minutes += value * 7 * 24 * 60
-        elif duration_unit.startswith('d'):
-            duration_in_minutes += value * 24 * 60
-        elif duration_unit.startswith('h'):
-            duration_in_minutes += value * 60
-        else:
-            duration_in_minutes += value
-    return duration_in_minutes
+    """Consume whole integer/unit pairs. Reject any unparsed text."""
+    text = duration_text.strip()
+    total = pos = 0
+    while pos < len(text):
+        match = _DURATION_PART.match(text, pos)
+        if not match:
+            return 0
+        amount, unit = match.groups()
+        total += int(amount) * _MINUTES[unit[0].lower()]
+        pos = match.end()
+    return total
 
 
 def sanitize_image_filename(filename: str) -> str:

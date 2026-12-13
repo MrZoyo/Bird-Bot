@@ -24,8 +24,12 @@ def test_booster_bonus_matches_shop_text_and_discount(configured, booster, hours
         if configured is not None:
             cog.conf['booster_discount_hours'] = configured
         cog.db = SimpleNamespace(get_user_monthly_voice_seconds=AsyncMock(return_value=hours * 3600))
-        cog.is_booster = AsyncMock(return_value=booster)
-        result = await cog.calculate_discount(123)
+        cog.main_config = {"guild_id": 1}
+        cog.role_config = {"signature": {"helper_role_id": 73}}
+        guild = SimpleNamespace(id=1, get_role=lambda uid: SimpleNamespace(id=uid), fetch_member=AsyncMock())
+        member = SimpleNamespace(id=123, roles=[SimpleNamespace(id=73)] if booster else [])
+        result = await cog.calculate_discount(SimpleNamespace(user=member, guild=guild))
+        guild.fetch_member.assert_not_awaited()
         assert result[3] == cost
         assert result[5] == bonus
         display_bonus = configured if configured is not None else 30

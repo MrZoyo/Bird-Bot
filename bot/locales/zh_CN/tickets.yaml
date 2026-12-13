@@ -79,6 +79,9 @@ messages:
   ticket_type_select_placeholder: 选择工单类型
   ticket_type_edit_title: 选择要修改的工单类型
   ticket_type_missing: 该工单类型已失效，请从最新面板重新选择。
+  ticket_type_saved: 已保存工单类型 {type_name}
+  ticket_type_exists: 工单类型 {type_name} 已存在。
+  ticket_type_cancelled: 已取消删除操作。
   ticket_type_delete_title: 选择要删除的工单类型
   ticket_type_delete_success: '已删除工单类型: {type_name}'
   ticket_type_rename_failure: ❌ 重命名失败，请联系管理员

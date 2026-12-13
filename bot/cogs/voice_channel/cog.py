@@ -43,6 +43,8 @@ class VoiceStateCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):
+        if before.channel == after.channel:
+            return
         if after.channel and after.channel.id in self.channel_configs:
             conf = self.channel_configs[after.channel.id]
             if conf["type"] == "public" or conf["type"] == "private":
@@ -141,7 +143,7 @@ class VoiceStateCog(commands.Cog):
             view = RoomControlPanelView(
                 self.bot,
                 voice_channel,
-                creator,
+                creator.id,
                 self.db,
                 soundboard_enabled=True,
                 room_type=room_type
@@ -449,10 +451,13 @@ class VoiceStateCog(commands.Cog):
 
                     # 检查语音频道（语音频道本身就是文字聊天的位置）
                     voice_channel = self.bot.get_channel(voice_channel_id)
-                    if not voice_channel:
-                        logging.warning("Voice channel %s not found during restore", fmt_channel(voice_channel_id))
-                        failed_count += 1
-                        continue
+                    if voice_channel is None:
+                        try:
+                            voice_channel = await self.bot.fetch_channel(voice_channel_id)
+                        except discord.NotFound:
+                            await self.db.delete_temp_channel(voice_channel_id)
+                            cleaned_count += 1
+                            continue
 
                     # 获取消息（从语音频道的文字聊天中）
                     try:
@@ -466,7 +471,6 @@ class VoiceStateCog(commands.Cog):
                         # 清理数据库
                         await self.clear_control_panel_data(voice_channel_id)
                         cleaned_count += 1
-                        failed_count += 1
                         continue
                     except discord.Forbidden:
                         logging.error(
@@ -477,22 +481,11 @@ class VoiceStateCog(commands.Cog):
                         failed_count += 1
                         continue
 
-                    # 获取创建者
-                    try:
-                        creator = await self.bot.fetch_user(creator_id)
-                    except (discord.NotFound, discord.HTTPException):
-                        creator = None
-                        logging.warning(
-                            "Creator %s not found while restoring room %s",
-                            fmt_user(creator_id),
-                            fmt_channel(voice_channel),
-                        )
-
                     # 重新附加View
                     view = RoomControlPanelView(
                         self.bot,
                         voice_channel,
-                        creator,
+                        creator_id,
                         self.db,
                         soundboard_enabled=bool(soundboard),
                         room_type=room_type or "public"

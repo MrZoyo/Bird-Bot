@@ -1,7 +1,9 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+
+import discord
 
 from bot.cogs.games.dnd import cog as dnd_cog
 from bot.cogs.games.dnd.cog import DnDCog
@@ -13,6 +15,8 @@ from bot.cogs.welcome.cog import WelcomeCog
 
 
 WELCOME_TEXT = {
+    "welcome.preview_failed": "image failed",
+    "welcome.preview_dm_failed": "DM failed",
     "welcome.dm.description0_title": "Welcome",
     "welcome.dm.description1_title": "Intro",
     "welcome.dm.description1": "hi {user}",
@@ -120,10 +124,10 @@ def test_welcome_dm_builds_embed_and_member_count_view(monkeypatch):
             "rules_channel_id": 777,
         }
         cog.welcome_dm_image = "/tmp/does-not-exist-welcome-dm.png"
-        rules_channel = SimpleNamespace(id=777, mention="<#777>")
+        channel = Mock(spec=discord.TextChannel, id=777, mention="<#777>")
         guild = SimpleNamespace(
-            member_count=42,
-            get_channel=lambda channel_id: rules_channel if channel_id == 777 else None,
+            id=10, member_count=42,
+            get_channel={777: channel}.get,
         )
         sent_messages = []
 
@@ -141,10 +145,11 @@ def test_welcome_dm_builds_embed_and_member_count_view(monkeypatch):
         )
 
         cog.welcome_channel_id = 777
-        cog.bot.get_channel = guild.get_channel
-        cog.send_welcome = AsyncMock(side_effect=TimeoutError)
+        cog.main_config = {"guild_id": 10}
+        cog.download_avatar = AsyncMock(side_effect=TimeoutError)
+        await cog.on_member_join(SimpleNamespace(guild=SimpleNamespace(id=11)))
         await cog.on_member_join(member)
-        cog.send_welcome.assert_awaited_once()
+        cog.download_avatar.assert_awaited_once()
 
         assert len(sent_messages) == 1
         embed = sent_messages[0]["embed"]
@@ -154,6 +159,13 @@ def test_welcome_dm_builds_embed_and_member_count_view(monkeypatch):
         assert embed.fields[-1].value == "rules\n<#777>"
         assert view.children[0].label == "Members 42"
         assert view.children[0].disabled is True
+
+        events = []
+        preview = FakeInteraction(user=member, events=events)
+        preview.channel, preview.channel_id = channel, 777
+        member.send = AsyncMock(side_effect=discord.Forbidden(SimpleNamespace(status=403, reason="blocked"), ""))
+        await WelcomeCog.test_welcome.callback(cog, preview)
+        assert events == [("defer", True), ("followup", "image failed DM failed")]
 
     asyncio.run(scenario())
 
@@ -195,7 +207,8 @@ def test_spymode_join_buttons_then_random_button_send_spy_dms(monkeypatch):
         assert ("followup", "retry") in events and not view.started
         assert len(red_user.dms) == 1
         command_user.send = original_send
-        await view.random_spy(host, view.children[2])
+        start = view.children[2]
+        await start.callback(host)
         assert view.started and len(red_user.dms) == 1
         assert events[-1] == ("message_edit", "Started 12345")
         assert view.blue_team == [command_user]
@@ -205,7 +218,12 @@ def test_spymode_join_buttons_then_random_button_send_spy_dms(monkeypatch):
         assert red_user.dms[0]["content"] == "spy"
         assert view.children[0].disabled is True
         assert view.children[1].disabled is True
-        assert view.children[2].label == "Result"
+        reveal = view.children[2]
+        assert reveal.label == "Result" and reveal.custom_id != start.custom_id
+        await start.callback(host)
+        assert not view.is_finished()
+        await reveal.callback(host)
+        assert view.is_finished() and events[-1] == ("message_edit", "Ended 12345")
 
     asyncio.run(scenario())
 
@@ -228,8 +246,11 @@ def test_dnd_roll_command_returns_deterministic_result_table(monkeypatch):
         assert action == "response"
         assert "1|6|+2d6:2+3=5,+1" in content.replace(" ", "")
 
-        for expression, repeats in (("2d1oops+3", 1), ("51#2d6", 1), ("2d6", 51)):
+        for expression, repeats, error in (
+            ("2d1oops+3", 1, "invalid"), ("51#2d6", 1, "too_many"), ("2d6", 51, "too_many"),
+            ("1d0", 1, "range"), ("9" * 100, 20, "too_long"),
+        ):
             await DnDCog.dnd_roll.callback(cog, interaction, expression, repeats)
-            assert events[-1] == ("response", "dnd.invalid")
+            assert events[-1] == ("response", f"dnd.{error}")
 
     asyncio.run(scenario())

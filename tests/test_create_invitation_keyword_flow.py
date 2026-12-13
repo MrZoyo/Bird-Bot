@@ -24,8 +24,8 @@ class FakeMessage:
             voice=None,
             mention="<@123>",
         )
-        self.channel = SimpleNamespace(id=456)
-        self.guild = SimpleNamespace(id=789)
+        self.guild = SimpleNamespace(id=789, unavailable=False, default_role=object())
+        self.channel = SimpleNamespace(id=456, guild=self.guild)
         self.replies = []
 
     async def reply(self, content=None, **kwargs):
@@ -57,6 +57,7 @@ def _cog(monkeypatch):
     monkeypatch.setattr(invitation_cog, "log_keyword_detection", lambda *args: None)
     cog = object.__new__(CreateInvitationCog)
     cog.bot = SimpleNamespace(user=SimpleNamespace(id=999, avatar=None))
+    cog.main_config = {"guild_id": 789}
     cog.conf = {"ignore_channel_ids": []}
     cog.ignore_user_ids = []
     cog.ignore_channel_message = "ignored"
@@ -121,7 +122,7 @@ def test_slash_outside_voice_uses_regular_card_without_art(monkeypatch):
         cog = _cog(monkeypatch)
         message = FakeMessage("缺1")
         interaction = SimpleNamespace(
-            user=message.author, guild=message.guild,
+            user=message.author, guild=message.guild, channel=message.channel,
             response=AsyncMock(), followup=AsyncMock(),
         )
         await CreateInvitationCog.invitation.callback(cog, interaction, title="缺1 @everyone <@222>")
@@ -137,7 +138,9 @@ def test_publication_failure_never_attaches_a_room_prompt_or_exposes_exception(m
         cog = _cog(monkeypatch)
         cog.lifecycle = SimpleNamespace(publish=AsyncMock(side_effect=RuntimeError("internal detail")))
         message = FakeMessage("缺1")
-        message.author.voice = SimpleNamespace(channel=SimpleNamespace(id=1))
+        message.author.voice = SimpleNamespace(channel=SimpleNamespace(
+            id=1, guild=message.guild, permissions_for=lambda _: SimpleNamespace(view_channel=True), overwrites={},
+        ))
         await cog.on_message(message)
         reply, = message.replies
         assert reply["content"] == cog.failed_invite_responses

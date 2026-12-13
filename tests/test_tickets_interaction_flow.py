@@ -6,8 +6,8 @@ import discord
 import pytest
 
 from bot.cogs.tickets.cog import TicketsCog
-from bot.cogs.tickets.modals import AddUserModal, CloseTicketModal
-from bot.cogs.tickets.views import TicketCreateView, TicketThreadView
+from bot.cogs.tickets.modals import AddUserModal, CloseTicketModal, TicketTypeModal
+from bot.cogs.tickets.views import AdminTypeSelectView, DeleteConfirmView, TicketCreateView, TicketThreadView
 from bot.utils import config
 from bot.utils.i18n import t
 
@@ -39,6 +39,8 @@ def tickets(tmp_path, monkeypatch):
 
         users = {uid: member(uid) for uid in (123, 456, 701, 702)}
         guild = SimpleNamespace(id=1, get_member=users.get, get_role=lambda _: None, get_thread=lambda _: None)
+        for user in users.values():
+            user.guild = guild
         control = SimpleNamespace(id=888, edit=record("disable"))
         thread = Mock(
             spec=discord.Thread, id=700, guild=guild, archived=False, mention="<#700>",
@@ -173,6 +175,52 @@ def test_ticket_admin_actions_require_the_matching_type(tickets):
     asyncio.run(scenario())
 
 
+def test_type_management_rechecks_authority_and_original_category(tickets):
+    async def scenario():
+        h = await tickets()
+        h.cog.conf["admin_users"] = [456]
+        category = h.cog.ticket_types["support"]
+        assert await h.db.upsert_ticket_type("support", category)
+        for origin in (None, SimpleNamespace(id=2)):
+            request = h.interaction(456)
+            request.guild = origin
+            request.user = SimpleNamespace(id=456, guild=origin, guild_permissions=SimpleNamespace(manage_channels=True))
+            await TicketsCog.edit_ticket_type.callback(h.cog, request)
+            request.response.send_message.assert_awaited_once_with(t("tickets.messages.admin_no_permission"), ephemeral=True)
+
+        edit = TicketTypeModal(h.cog, "support")
+        edit.type_name._value = "support"
+        edit.guide._value = "changed"
+        delete = DeleteConfirmView(h.cog, "support")
+        grant = AdminTypeSelectView(h.cog, "add", "user", 701)
+        h.cog.bot.fetch_user = AsyncMock(return_value=h.users[701])
+        h.cog.conf["admin_users"].clear()
+        await delete.confirm_delete.callback(h.interaction(456))
+        await edit.on_submit(h.interaction(456))
+        assert (await h.db.list_ticket_types())["support"] == category
+
+        h.cog.conf["admin_users"].append(456)
+        await DeleteConfirmView(h.cog, "support").confirm_delete.callback(h.interaction(456))
+        await edit.on_submit(h.interaction(456))
+        assert not await h.db.list_ticket_types()
+        assert await h.db.upsert_ticket_type("support", category)
+        await h.cog._refresh_ticket_types()
+        await edit.on_submit(h.interaction(456))
+        assert (await h.db.list_ticket_types())["support"] == category
+        request = h.interaction(456)
+        request.data = {"values": [grant.children[0].options[1].value]}
+        await grant.select_callback(request)
+        request.followup.send.assert_awaited_once_with(t("tickets.messages.ticket_type_missing"), ephemeral=True)
+        current = TicketTypeModal(h.cog, "support")
+        current.type_name._value = "support"
+        current.guide._value = "new guide"
+        await current.on_submit(h.interaction(456))
+        saved = (await h.db.list_ticket_types())["support"]
+        assert saved["guide"] == "new guide" and saved["admin_users"] == [456]
+
+    asyncio.run(scenario())
+
+
 def test_accept_button_updates_controls_before_followup_and_creator_dm(tickets):
     async def scenario():
         h = await tickets()
@@ -211,11 +259,20 @@ def test_admin_command_and_participant_modal_close_and_archive_their_tickets(tic
         # The thread is present only on the interaction after a cold start.
         modal = CloseTicketModal(h.cog, thread_id=700)
         modal.reason_input._value = "resolved"
-        await modal.on_submit(h.interaction())
-        assert (await h.db.get_ticket_history(700))["closed_by"] == 123
-        assert h.events == ["response", "disable", "log", "archive", "dm-123"]
+        interaction = h.interaction()
+        error = discord.HTTPException(SimpleNamespace(status=503, reason="busy"), "busy")
+        interaction.response.send_message.side_effect = error
+        archive = h.thread.edit.side_effect
+        h.thread.edit.side_effect = [error, None]
+        await modal.on_submit(interaction)
+        assert h.events == ["disable", "log", "dm-123"]
+        await TicketsCog.close_ticket_command.callback(h.cog, h.interaction(456), "retry")
+        row = await h.db.get_ticket_history(700)
+        assert (row["closed_by"], row["close_reason"]) == (123, "resolved")
+        assert h.events == ["disable", "log", "dm-123", "response", "disable"]
         assert all(button.disabled for button in h.control.edit.await_args.kwargs["view"].children)
-        h.thread.edit.assert_awaited_once_with(locked=True, archived=True)
+        assert h.thread.edit.await_args_list == [call(locked=True, archived=True)] * 2
+        h.thread.edit.side_effect = archive
         assert h.users[123].send.await_args.kwargs["embed"].title == t("tickets.messages.close_dm_title")
 
         h.events.clear()

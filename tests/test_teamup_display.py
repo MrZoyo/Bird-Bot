@@ -137,7 +137,9 @@ def test_real_board_render_hides_old_rows_and_bounds_busy_board(tmp_path):
         cog.bot = SimpleNamespace(
             user=SimpleNamespace(avatar=None), get_user=lambda _: None,
             get_guild=lambda _: SimpleNamespace(id=123456789012345678),
-            get_channel=lambda cid: SimpleNamespace(id=cid, members=[1], guild=SimpleNamespace(
+            get_channel=lambda cid: SimpleNamespace(id=cid, members=[1], overwrites={},
+                permissions_for=lambda _: SimpleNamespace(view_channel=True), guild=SimpleNamespace(
+                unavailable=False, default_role=object(),
                 id=123456789012345678, get_member=lambda _: SimpleNamespace(display_name='小鸟'))),
         )
         cog.db_manager = manager

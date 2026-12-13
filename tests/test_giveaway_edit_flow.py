@@ -93,6 +93,10 @@ def test_save_preserves_participants_and_new_joins_use_new_limits(tmp_path, monk
         view.state.message_limit = 200
         view.state.timespent_limit_minutes = 30
         view.state.timespent_seconds_override = None
+        denied = interaction()
+        await view.save(denied)
+        assert denied.followup.messages[0]['content'] == editing.t('giveaway.requirements_unavailable')
+        cog.bot.get_cog = lambda name: cog if name == 'GiveawayCog' else object()
         await view.save(interaction())
         saved = await cog.db.fetch_giveaway(1)
         assert saved['prizes'] == 'September prize'
@@ -110,6 +114,11 @@ def test_save_preserves_participants_and_new_joins_use_new_limits(tmp_path, monk
         assert 'September prize' in message.edits[0]['embed'].title
         assert message.edits[0]['view'].participate_button.custom_id == 'participate_1'
 
+        unavailable = interaction(404)
+        cog.bot.get_cog = lambda name: cog if name == 'GiveawayCog' else None
+        await cog.giveaways[1].participate(unavailable)
+        assert unavailable.followup.messages[0]['content'] == editing.t('giveaway.eligibility_unavailable')
+        cog.bot.get_cog = lambda name: cog if name == 'GiveawayCog' else object()
         checked = []
 
         async def achievements(user_id):
@@ -225,17 +234,22 @@ def test_edit_owner_and_modal_validation(tmp_path, monkeypatch):
         await view.save(interaction(999))
         assert not message.edits
         form = modals.GiveawayCreateModal(cog.bot, cog.db, view.state, draft_view=view)
-        form.duration._value = '0m'
         form.winners._value = '7'
-        form.prizes._value = 'Invalid duration'
-        await form.on_submit(interaction())
-        assert view.state.prizes == 'August prize'
-        form.duration._value = '2h'
+        form.prizes._value = 'Updated prize'
+        for invalid in ('0m', '1.5h', '-5m', '1h 30', 'oops1h'):
+            form.duration._value = invalid
+            request = interaction()
+            await form.on_submit(request)
+            assert request.response.messages[0]['content'] == modals.t('giveaway.giveaway_duration_invalid_message')
+            assert view.state.prizes == 'August prize' and view.state.duration_minutes == 60
+
         form.description._value = 'Edited in the modal'
         form.providers._value = 'Someone'
-        await form.on_submit(interaction())
-        assert view.state.duration_minutes == 120
-        assert view.state.prizes == 'Invalid duration'
+        for value, minutes in (('2h', 120), ('1H30m', 90), ('1d 2 hours', 1560), ('1 week 5 mins', 10085)):
+            form.duration._value = value
+            await form.on_submit(interaction())
+            assert view.state.duration_minutes == minutes
+        assert view.state.prizes == 'Updated prize'
         assert view.state.description == 'Edited in the modal'
         assert len(view.children) == 5
         assert (await cog.db.fetch_giveaway(1))['prizes'] == 'August prize'
@@ -256,6 +270,9 @@ def test_db_compare_and_save_protects_results_and_concurrent_edits(tmp_path, mon
         before = await db.fetch_giveaway(1)
         with pytest.raises(ValueError):
             await db.update_giveaway_settings(before, {'participant_ids': ''})
+        assert not await db.update_giveaway_settings(
+            before, {'duration': 90}, deadline=datetime.datetime.now() - datetime.timedelta(seconds=1),
+        )
         assert await db.update_giveaway_settings(before, {'prizes': 'First admin'})
         assert not await db.update_giveaway_settings(before, {'prizes': 'Stale admin'})
         current = await db.fetch_giveaway(1)
@@ -373,4 +390,35 @@ def test_edit_rechecks_admin_channel_and_preserves_legacy_seconds(tmp_path, monk
         reopened = GiveawayEditView(cog, record, 10)
         assert reopened.state.timespent_limit_seconds == 61
 
+    asyncio.run(scenario())
+
+
+def test_extension_commits_once_and_retry_only_refreshes_the_panel(tmp_path, monkeypatch):
+    async def scenario():
+        cog, message, _ = await setup_edit(tmp_path, monkeypatch)
+        extend = GiveawayCog.extend_giveaway.callback
+        for invalid in (0, -1, 10**15):
+            await extend(cog, interaction(), '1', invalid)
+        assert (await cog.db.fetch_giveaway(1))['duration'] == 60
+
+        channel = cog.bot.channel
+        cog.bot.channel = None
+        request = interaction()
+        await extend(cog, request, '1', 5)
+        response, = request.followup.messages
+        record = await cog.db.fetch_giveaway(1)
+        assert record['duration'] == 65
+        assert discord.utils.format_dt(editing.giveaway_deadline(record), style='F') in response['content']
+        cog.bot.channel = channel
+        retry = response['view'].children[0].callback
+        await retry(interaction(999))
+        assert not message.edits
+        await retry(interaction())
+        assert (await cog.db.fetch_giveaway(1))['duration'] == 65
+        assert message.edits[-1]['embed'].fields[1].value == discord.utils.format_dt(
+            editing.giveaway_deadline(record), style='R',
+        )
+        await cog.db.update_giveaway_duration(1, 1)
+        await extend(cog, interaction(), '1', 60)
+        assert (await cog.db.fetch_giveaway(1))['duration'] == 1
     asyncio.run(scenario())

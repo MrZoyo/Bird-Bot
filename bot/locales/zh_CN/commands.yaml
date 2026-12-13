@@ -106,7 +106,7 @@ checkstatus:
       x: "要返回的行数（从日志文件末尾起算）"
       log_type: "日志类型：1/main（主日志）、2/keyword（关键词检测）、3/room（房间活动），默认 main"
   check_voice_status:
-    description: "按分类返回语音频道与成员统计"
+    description: "仅向你显示可见语音频道的分类人数与频道统计"
   where_is:
     description: "查询指定成员当前所在的语音频道"
     params:
@@ -141,6 +141,12 @@ invite_guard:
     params:
       channel: "用于发送排行榜面板的频道"
 
+dnd:
+  dnd_roll:
+    description: "按 DnD 表达式掷骰"
+    params:
+      expression: "例如 3+4d6 或 2d04（0 至 4），可用 3# 前缀重复三次"
+      x: "重复次数（1 至 100）"
 spymode:
   spymode:
     description: "发起一局谁是卧底游戏"

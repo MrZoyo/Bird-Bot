@@ -33,7 +33,6 @@ class GiveawayEditView(GiveawayDraftView):
     def __init__(self, cog, record, editor_id):
         self.cog = cog
         self.original = dict(record)
-        self.saving = False
         state = GiveawayDraftState(
             creator_id=editor_id,
             giveaway_channel_id=cog.giveaway_channel_id,
@@ -72,7 +71,7 @@ class GiveawayEditView(GiveawayDraftView):
                 t('giveaway.giveaway_edit_owner_only_message'), ephemeral=True,
             )
             return False
-        if self.state.published or self.saving or self.is_finished():
+        if self.inactive:
             await interaction.response.send_message(
                 t('giveaway.giveaway_edit_inactive_message'), ephemeral=True,
             )
@@ -154,6 +153,9 @@ class GiveawayEditView(GiveawayDraftView):
         if any(current.get(key) != self.original.get(key) for key in compared):
             await interaction.followup.send(t('giveaway.giveaway_edit_stale_message'), ephemeral=True)
             return
+        if self.state.needs_achievements() and not self.bot.get_cog('AchievementCog'):
+            await interaction.followup.send(t('giveaway.requirements_unavailable'), ephemeral=True)
+            return
         changes = self._changes()
         proposed = {**current, **changes}
         if giveaway_is_closed(proposed):
@@ -195,7 +197,8 @@ class GiveawayEditView(GiveawayDraftView):
                 )
             attachments['attachments'] = [upload] if upload else []
         try:
-            if not await self.db.update_giveaway_settings(current, changes):
+            cutoff = min(giveaway_deadline(current), giveaway_deadline(proposed))
+            if not await self.db.update_giveaway_settings(current, changes, deadline=cutoff):
                 await interaction.followup.send(t('giveaway.giveaway_edit_stale_message'), ephemeral=True)
                 return
             try:

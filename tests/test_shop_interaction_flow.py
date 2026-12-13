@@ -21,6 +21,7 @@ SHOP_CONFIG = {
 }
 
 SHOP_TEXT = {
+    "shop.checkin_panel_inactive": "inactive",
     "shop.checkin_button_daily_text": "Daily",
     "shop.checkin_button_makeup_text": "Makeup",
     "shop.checkin_button_query_text": "Query",
@@ -94,6 +95,8 @@ class FakeFollowup:
 class FakeInteraction:
     def __init__(self, user, events):
         self.user = user
+        self.channel_id = 42
+        self.message = SimpleNamespace(id=12)
         self.response = FakeResponse(events)
         self.followup = FakeFollowup(events)
 
@@ -112,6 +115,7 @@ async def _shop(tmp_path, user):
     db = ShopDatabaseManager(str(tmp_path / "shop.db"), SHOP_CONFIG)
     try:
         await db.initialize_database()
+        assert await db.create_checkin_embed_record(42, 12, date.today().isoformat())
         await db.update_user_balance(user.id, 100)
         yield db
     finally:
@@ -148,6 +152,8 @@ def _build_checkin_view(events, db):
 
 
 async def _click(view, custom_id, interaction):
+    if not await view.interaction_check(interaction):
+        return
     button = next(
         child for child in view.walk_children()
         if getattr(child, "custom_id", None) == custom_id
@@ -155,14 +161,13 @@ async def _click(view, custom_id, interaction):
     await button.callback(interaction)
 
 
-def test_daily_checkin_requires_voice_channel(monkeypatch):
+def test_daily_checkin_requires_voice_channel(tmp_path, monkeypatch):
     async def scenario():
         _install_translations(monkeypatch)
         events = []
-        view = _build_checkin_view(events, object())
         interaction = FakeInteraction(FakeUser(voice=None), events)
-
-        await _click(view, "checkin_daily", interaction)
+        async with _shop(tmp_path, interaction.user) as db:
+            await _click(_build_checkin_view(events, db), "checkin_daily", interaction)
 
         assert interaction.response.messages == [
             {"content": "not in voice", "embed": None, "ephemeral": True},
@@ -179,6 +184,11 @@ def test_daily_checkin_rewards_once_and_responds_before_refreshing_panel(tmp_pat
         events = []
         async with _shop(tmp_path, user) as db:
             view = _build_checkin_view(events, db)
+            old = FakeInteraction(user, events)
+            old.message.id = 11
+            await _click(view, "checkin_daily", old)
+            assert events.pop() == ("response", "inactive")
+            assert await db.get_user_balance(user.id) == 100
             await _reject_payments(db)
             failed = FakeInteraction(user, events)
             await _click(view, "checkin_daily", failed)
