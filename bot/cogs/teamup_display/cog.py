@@ -7,7 +7,7 @@ from discord import app_commands
 from discord.app_commands import locale_str
 from discord.ext import commands, tasks
 
-from bot.cogs.create_invitation.visibility import allowed_source, publicly_visible
+from bot.cogs.create_invitation.visibility import allowed_source, public_board_source, publicly_visible
 from bot.cogs.teamup_art import teamup_thumbnail
 from bot.utils import config, fmt_channel
 from bot.utils.components_v2 import clear_legacy_message_payload
@@ -87,7 +87,8 @@ class TeamupDisplayCog(commands.Cog):
         source = self.bot.get_channel(invitation['invitation_channel_id'])
         ignored = config.get_config('invitation', silent=True).get('ignore_channel_ids', ())
         if (not allowed_source(source, guild_id, ignored)
-                or not publicly_visible(source, guild_id) or not publicly_visible(channel, guild_id)):
+                or not publicly_visible(channel, guild_id)
+                or (source.id != channel.id and not public_board_source(source, guild_id))):
             # Local invitations stay operable. Do not copy restricted content to shared boards.
             return None
         user = channel.guild.get_member(invitation['user_id']) or self.bot.get_user(invitation['user_id'])

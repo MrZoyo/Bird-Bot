@@ -20,14 +20,19 @@ def allowed_source(channel, guild_id, ignored):
 
 
 def publicly_visible(channel, guild_id):
+    """Room owners may block individual members without closing public recruitment."""
+    if not _in_guild(channel, guild_id):
+        return False
+    everyone = channel.guild.default_role
+    return bool(everyone and channel.permissions_for(everyone).view_channel)
+
+
+def public_board_source(channel, guild_id):
+    """Keep content from restricted source channels off the shared board."""
     if isinstance(channel, discord.Thread):
         if channel.is_private():
             return False
         channel = channel.parent
-    if not _in_guild(channel, guild_id):
-        return False
-    # A shared panel cannot use the bot's or the poster's individual permissions.
-    everyone = channel.guild.default_role
-    return bool(everyone and channel.permissions_for(everyone).view_channel and not any(
+    return publicly_visible(channel, guild_id) and not any(
         overwrite.view_channel is False for overwrite in channel.overwrites.values()
-    ))
+    )

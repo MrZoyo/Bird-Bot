@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/zh-CN/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.2-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.2">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.3-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.3">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -230,6 +230,12 @@ uv sync --frozen --python 3.12.3
 检查上游配置模板变化，并把相关新键应用到本地 YAML。重启 Bot，检查启动日志中是否有跳过的 cog 或迁移错误。
 
 需要时，数据库 schema 迁移会在启动阶段执行。生产 checkout 包含服务器专用 locale 或图片修改时，切勿使用 `git reset --hard` 或其他强制覆盖式更新。
+
+### 从 2.2.2 升级到 2.2.3
+
+语音房只要对 `@everyone` 可见，房主单独屏蔽成员或身份组后仍可使用 `/invt`、关键词组队和组队板。被屏蔽的人可能在公开招募中看到招募内容和房间链接，链接不会赋予查看或连接权限。独立来源频道的展示限制保持不变。
+
+无需迁移数据库、更改配置或更新依赖。
 
 ### 从 2.2.1 升级到 2.2.2
 

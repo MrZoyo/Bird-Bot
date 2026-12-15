@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="docs/en/CHANGELOG.md">
-    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.2-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.2">
+    <img src="https://img.shields.io/badge/CURRENT_RELEASE-v2.2.3-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Bird Bot v2.2.3">
   </a>
   <a href="https://www.python.org/">
     <img src="https://img.shields.io/badge/PYTHON-3.12-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
@@ -232,6 +232,12 @@ uv sync --frozen --python 3.12.3
 Review upstream config-template changes and apply relevant keys to the local YAML files. Restart the bot and inspect startup logs for skipped cogs or migration errors.
 
 Database schema migrations run during startup where required. Never use `git reset --hard` or another force-overwriting update on a production checkout with server-specific locale or image changes.
+
+### Upgrading from 2.2.2 to 2.2.3
+
+Voice rooms visible to `@everyone` now support `/invt`, keyword recruitment and board listings even when the owner blocks individual members or roles. Blocked members may see the recruitment message and room link in public listings. The link grants no permission to view or join the room. Restrictions on separate source channels still apply.
+
+No database migration, configuration changes or dependency updates are required.
 
 ### Upgrading from 2.2.1 to 2.2.2
 

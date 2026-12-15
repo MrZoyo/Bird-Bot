@@ -245,7 +245,7 @@ def test_historical_board_content_is_sanitized_and_create_and_refresh_disable_me
     asyncio.run(scenario())
 
 
-def test_public_board_rechecks_sources_and_voice_visibility(tmp_path, monkeypatch):
+def test_invitation_skips_private_ignored_and_partial_sources(tmp_path, monkeypatch):
     async def scenario():
         env = await publish_environment(tmp_path, monkeypatch)
         msg, cog = env.message, env.cog
@@ -270,24 +270,56 @@ def test_public_board_rechecks_sources_and_voice_visibility(tmp_path, monkeypatc
         log.assert_not_called()
         assert await env.db.current(env.room.id) is None
 
-        cog.conf['ignore_channel_ids'] = []
-        msg.channel = public
+    asyncio.run(scenario())
+
+
+def test_invitation_and_board_use_everyone_visibility_with_room_exclusions(tmp_path, monkeypatch):
+    async def scenario():
+        env = await publish_environment(tmp_path, monkeypatch)
+        msg, cog, room = env.message, env.cog, env.room
+        public = msg.channel
+        room.overwrites = {
+            discord.Object(id=41, type=discord.Member): discord.PermissionOverwrite(view_channel=False),
+            discord.Object(id=42, type=discord.Role): discord.PermissionOverwrite(view_channel=False),
+        }
+        # The poster can see the room even while it is hidden from @everyone.
+        room.permissions_for = lambda target: discord.Permissions(view_channel=target is not msg.guild.default_role)
+        request = SimpleNamespace(user=env.author, channel=public, guild=msg.guild, response=AsyncMock())
+        await CreateInvitationCog.invitation.callback(cog, request)
+        request.response.send_message.assert_awaited_once_with(t('invitation.hidden_room'), ephemeral=True)
         await cog.on_message(msg)
-        row = await env.db.current(env.room.id)
-        assert row
-        channels = {public.id: public, env.room.id: env.room}
+        msg.reply.assert_not_awaited()
+        assert await env.db.current(room.id) is None
+
+        room.permissions_for = public.permissions_for
+        await cog.on_message(msg)
+        msg.reply.assert_awaited_once()
+        assert (await env.db.current(room.id))['invitation_message_id'] == 100
+        request.response = AsyncMock()
+        request.followup = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=101)))
+        await CreateInvitationCog.invitation.callback(cog, request, title='缺1')
+        row = await env.db.current(room.id)
+        assert row['invitation_message_id'] == 101
+        channels = {public.id: public, room.id: room}
         cog.bot.get_channel = channels.get
         board = object.__new__(TeamupDisplayCog)
         board.bot, board.main_config, board.max_content_length = cog.bot, cog.main_config, 50
         assert '缺1' in board._entry(row, 'game').text
+        assert '缺1' in board._entry(dict(row, invitation_channel_id=room.id), 'game').text
+        thread = Mock(spec=discord.Thread, id=22, guild=msg.guild, parent_id=public.id)
+        thread.parent = public
         thread.is_private.return_value = True
         channels[thread.id] = thread
         assert board._entry(dict(row, invitation_channel_id=thread.id), 'game') is None
+        public.overwrites = {discord.Object(id=43, type=discord.Member): discord.PermissionOverwrite(view_channel=False)}
+        assert board._entry(row, 'game') is None
+        public.overwrites.clear()
         public.permissions_for = lambda _: SimpleNamespace(view_channel=False)
         assert board._entry(row, 'game') is None
-        public.permissions_for = env.room.permissions_for
-        env.room.permissions_for = lambda _: SimpleNamespace(view_channel=False)
+        public.permissions_for = room.permissions_for
+        room.permissions_for = lambda _: SimpleNamespace(view_channel=False)
         assert board._entry(row, 'game') is None
+        room.permissions_for = public.permissions_for
         del channels[public.id]
         assert board._entry(row, 'game') is None
 

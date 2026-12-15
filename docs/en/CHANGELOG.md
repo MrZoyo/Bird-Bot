@@ -7,6 +7,12 @@
 
 This file preserves the release notes that previously lived at the bottom of `README.md`. Entries describe the code at the time of each release; current runtime behavior is documented in [FEATURES.md](FEATURES.md).
 
+## 2.2.3 — 2026-12-16
+
+Voice rooms visible to `@everyone` now support `/invt`, keyword recruitment and board listings even when the owner blocks individual members or roles. Blocked members may see the recruitment message and room link in public listings. The link grants no permission to view or join the room. Restrictions on separate source channels still apply.
+
+No database migration, configuration changes or dependency updates are required.
+
 ## 2.2.2 — 2026-12-13
 
 - Skip private threads and threads under ignored channels. Team-up boards recheck source and voice room visibility on each refresh. Live voice counts are private and scoped to channels the caller can see.
